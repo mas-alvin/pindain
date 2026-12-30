@@ -556,38 +556,42 @@ impl PureRustImageProcessor {
                     out[idx + 2] = g;
                 }
                 FilterPreset::BlackAndWhite => {
-                    // High-detail CamScanner B&W parity: spotless #FFFFFF paper + deep black text & crisp ruled lines.
-                    let bw = if y_div >= 208.0 && y_blur >= 206.0 {
+                    // Clean-paper snap removes shadow grain while keeping faint ruled lines & fine handwriting crisp.
+                    let bw = if (y_div >= 198.0 && y_sharp >= 198.0)
+                        || (y_div >= 206.0 && y_blur >= 203.0)
+                    {
                         255
                     } else {
-                        let norm = ((y_sharp - 50.0) / (212.0 - 50.0)).clamp(0.0, 1.0);
-                        (norm.powf(2.95) * 255.0).round().clamp(0.0, 255.0) as u8
+                        let norm = ((y_sharp - 46.0) / (206.0 - 46.0)).clamp(0.0, 1.0);
+                        (norm.powf(2.65) * 255.0).round().clamp(0.0, 255.0) as u8
                     };
                     out[idx] = bw;
                     out[idx + 1] = bw;
                     out[idx + 2] = bw;
                 }
                 FilterPreset::AutoEnhance => {
-                    // Balanced shadow-free enhancement preserving color & crisp ink contrast.
-                    let target_y = if y_div >= 216.0 && y_blur >= 214.0 {
+                    // Shadow-free document enhancement preserving natural pen & paper contrast cleanly.
+                    let target_y = if y_div >= 206.0 && y_sharp >= 204.0 {
                         255.0
                     } else {
-                        ((y_sharp - 28.0) / (218.0 - 28.0)).clamp(0.0, 1.0).powf(1.85) * 255.0
+                        ((y_sharp - 26.0) / (210.0 - 26.0)).clamp(0.0, 1.0).powf(1.75) * 255.0
                     };
                     let delta = target_y - y_div;
-                    out[idx] = ((dr * 0.88 + sr * 0.12) + delta * 0.88).round().clamp(0.0, 255.0) as u8;
-                    out[idx + 1] = ((dg * 0.88 + sg * 0.12) + delta * 0.88).round().clamp(0.0, 255.0) as u8;
-                    out[idx + 2] = ((db * 0.88 + sb * 0.12) + delta * 0.88).round().clamp(0.0, 255.0) as u8;
+                    out[idx] = ((dr * 0.90 + sr * 0.10) + delta * 0.90).round().clamp(0.0, 255.0) as u8;
+                    out[idx + 1] = ((dg * 0.90 + sg * 0.10) + delta * 0.90).round().clamp(0.0, 255.0) as u8;
+                    out[idx + 2] = ((db * 0.90 + sb * 0.10) + delta * 0.90).round().clamp(0.0, 255.0) as u8;
                 }
                 FilterPreset::MagicColor => {
-                    // Signature CamScanner-style scan: pure #FFFFFF paper + razor-sharp deep ink (colored ink preserved).
-                    if y_div >= 208.0 && y_blur >= 205.0 {
+                    // Pure #FFFFFF paper background + deep black ink & preserved blue/red pen accents.
+                    if (y_div >= 198.0 && y_sharp >= 198.0)
+                        || (y_div >= 206.0 && y_blur >= 203.0)
+                    {
                         out[idx] = 255;
                         out[idx + 1] = 255;
                         out[idx + 2] = 255;
                     } else {
-                        let norm = ((y_sharp - 44.0) / (212.0 - 44.0)).clamp(0.0, 1.0);
-                        let mapped = norm.powf(2.65);
+                        let norm = ((y_sharp - 42.0) / (206.0 - 42.0)).clamp(0.0, 1.0);
+                        let mapped = norm.powf(2.45);
                         let target_y = mapped * 255.0;
                         let sat = 1.35 * (1.0 - mapped).clamp(0.0, 1.0);
                         let rr = (target_y + (dr - y_div) * sat).round().clamp(0.0, 255.0) as u8;
@@ -805,7 +809,7 @@ impl PureRustImageProcessor {
         let img_area = (pw as f32) * (ph as f32);
         let area = Self::quad_area(&ordered);
         let area_ratio = area / img_area.max(1.0);
-        if !(0.22..=0.94).contains(&area_ratio) {
+        if !(0.22..=0.97).contains(&area_ratio) {
             return None;
         }
 
@@ -825,13 +829,41 @@ impl PureRustImageProcessor {
         }
 
         let [tl, tr, br, bl] = ordered;
-        let ct = Self::segment_directional_continuity(tl, tr, gy, edges, pw, ph, true);
-        let cb = Self::segment_directional_continuity(bl, br, gy, edges, pw, ph, true);
-        let cl = Self::segment_directional_continuity(tl, bl, gx, edges, pw, ph, false);
-        let cr = Self::segment_directional_continuity(tr, br, gx, edges, pw, ph, false);
+        let is_frame_h = |a: (f32, f32), b: (f32, f32), y_lim: f32| -> bool {
+            (a.1 <= 2.0 && b.1 <= 2.0) || (a.1 >= y_lim - 2.0 && b.1 >= y_lim - 2.0)
+        };
+        let is_frame_v = |a: (f32, f32), b: (f32, f32), x_lim: f32| -> bool {
+            (a.0 <= 2.0 && b.0 <= 2.0) || (a.0 >= x_lim - 2.0 && b.0 >= x_lim - 2.0)
+        };
+
+        let f_top = is_frame_h(tl, tr, max_y);
+        let f_bot = is_frame_h(bl, br, max_y);
+        let f_left = is_frame_v(tl, bl, max_x);
+        let f_right = is_frame_v(tr, br, max_x);
+
+        let ct = if f_top {
+            0.55
+        } else {
+            Self::segment_directional_continuity(tl, tr, gy, edges, pw, ph, true)
+        };
+        let cb = if f_bot {
+            0.55
+        } else {
+            Self::segment_directional_continuity(bl, br, gy, edges, pw, ph, true)
+        };
+        let cl = if f_left {
+            0.55
+        } else {
+            Self::segment_directional_continuity(tl, bl, gx, edges, pw, ph, false)
+        };
+        let cr = if f_right {
+            0.55
+        } else {
+            Self::segment_directional_continuity(tr, br, gx, edges, pw, ph, false)
+        };
         let min_c = ct.min(cb).min(cl).min(cr);
         let avg_c = (ct + cb + cl + cr) * 0.25;
-        if min_c < 0.35 || avg_c < 0.55 {
+        if min_c < 0.35 || avg_c < 0.50 {
             return None;
         }
 
@@ -841,25 +873,55 @@ impl PureRustImageProcessor {
         let right_ang = (br.0 - tr.0).atan2((br.1 - tr.1).max(1.0));
         let para_err = (top_ang - bot_ang).abs() + (left_ang - right_ang).abs();
 
-        let mut in_rough_max = 0.0_f32;
-        let mut in_var_sum = 0.0_f32;
         let mut in_sum = 0.0_f32;
         let mut out_sum = 0.0_f32;
         let mut in_luma = 0.0_f32;
         let mut out_luma = 0.0_f32;
+        let mut in_rough_max = 0.0_f32;
+        let mut in_var_sum = 0.0_f32;
         let mut cnt = 0u32;
+        let mut interior_sides = 0u32;
+        let mut frame_sides = 0u32;
+        let mut no_desk_evidence_penalty = 0.0_f32;
+        let mut side_contrast_bonus = 0.0_f32;
 
-        for &(a, b, nx, ny) in &[
-            (tl, tr, 0.0_f32, 1.0_f32),
-            (bl, br, 0.0, -1.0),
-            (tl, bl, 1.0, 0.0),
-            (tr, br, -1.0, 0.0),
+        for &(a, b, nx, ny, is_frame) in &[
+            (tl, tr, 0.0_f32, 1.0_f32, f_top),
+            (bl, br, 0.0, -1.0, f_bot),
+            (tl, bl, 1.0, 0.0, f_left),
+            (tr, br, -1.0, 0.0, f_right),
         ] {
-            let mut s_in = 0.0_f32;
-            let mut s_vals: Vec<f32> = Vec::with_capacity(36);
+            if is_frame {
+                frame_sides += 1;
+                let mut f_in = 0.0_f32;
+                let mut f_cnt = 0u32;
+                for k in 2..14 {
+                    let f = (k as f32) / 16.0;
+                    let ix = (a.0 + (b.0 - a.0) * f + nx * 6.0)
+                        .round()
+                        .clamp(1.0, (pw.saturating_sub(2)) as f32) as u32;
+                    let iy = (a.1 + (b.1 - a.1) * f + ny * 6.0)
+                        .round()
+                        .clamp(1.0, (ph.saturating_sub(2)) as f32) as u32;
+                    f_in += f32::from(proxy_luma.get_pixel(ix, iy).0[0]);
+                    f_cnt += 1;
+                }
+                let mean_in = f_in / (f_cnt.max(1) as f32);
+                if mean_in < 110.0 {
+                    return None;
+                }
+                continue;
+            }
+
+            interior_sides += 1;
+            let mut s_in_vals: Vec<f32> = Vec::with_capacity(36);
+            let mut s_out_vals: Vec<f32> = Vec::with_capacity(36);
+            let mut s_in_grad = 0.0_f32;
+            let mut s_out_grad = 0.0_f32;
+            let mut s_cnt = 0u32;
             for k in 2..14 {
                 let f = (k as f32) / 16.0;
-                for dist in [4.0_f32, 8.0, 12.0] {
+                for dist in [5.0_f32, 9.0, 13.0] {
                     let ix = (a.0 + (b.0 - a.0) * f + nx * dist)
                         .round()
                         .clamp(1.0, (pw.saturating_sub(2)) as f32) as u32;
@@ -884,34 +946,68 @@ impl PureRustImageProcessor {
                         .max(gy.get_pixel(ox, oy).0[0].abs()) as f32;
                     let li = f32::from(proxy_luma.get_pixel(ix, iy).0[0]);
                     let lo = f32::from(proxy_luma.get_pixel(ox, oy).0[0]);
-                    s_in += gi;
-                    s_vals.push(li);
-                    in_sum += gi;
-                    out_sum += go;
-                    in_luma += li;
-                    out_luma += lo;
-                    cnt += 1;
+                    s_in_vals.push(li);
+                    s_out_vals.push(lo);
+                    s_in_grad += gi;
+                    s_out_grad += go;
+                    s_cnt += 1;
                 }
             }
-            let len_f = s_vals.len().max(1) as f32;
-            in_rough_max = in_rough_max.max(s_in / len_f);
-            let mean = s_vals.iter().sum::<f32>() / len_f;
-            let std = (s_vals.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / len_f).sqrt();
-            in_var_sum += std;
+            let sc = s_cnt.max(1) as f32;
+            let m_in: f32 = s_in_vals.iter().sum::<f32>() / sc;
+            let m_out: f32 = s_out_vals.iter().sum::<f32>() / sc;
+            let std_in = (s_in_vals.iter().map(|v| (v - m_in).powi(2)).sum::<f32>() / sc).sqrt();
+            let std_out = (s_out_vals.iter().map(|v| (v - m_out).powi(2)).sum::<f32>() / sc).sqrt();
+            let m_gi = s_in_grad / sc;
+            let m_go = s_out_grad / sc;
+            let diff = m_in - m_out;
+
+            in_rough_max = in_rough_max.max(m_gi);
+            in_var_sum += std_in;
+            in_luma += m_in;
+            out_luma += m_out;
+            in_sum += m_gi;
+            out_sum += m_go;
+            cnt += 1;
+
+            // Real paper edges either brighten from desk->paper (diff >= 5) or transition from textured desk->smoother paper (std_in + 2.5 < std_out).
+            let has_paper_transition = diff >= 5.0 || (std_in + 2.5 < std_out) || (m_gi + 1.5 < m_go);
+            if !has_paper_transition && m_out > 120.0 {
+                no_desk_evidence_penalty += 140.0;
+            }
+            // Only boost large dark-desk-to-paper transitions (like cloth/black desk), leaving bright textured desks to smoothness scoring.
+            side_contrast_bonus += (diff - 22.0).clamp(0.0, 95.0) * 2.0;
         }
 
-        let avg_in = in_sum / (cnt.max(1) as f32);
-        let avg_out = out_sum / (cnt.max(1) as f32);
-        let border_luma_diff = (in_luma - out_luma) / (cnt.max(1) as f32);
+        let avg_in = if interior_sides > 0 {
+            in_sum / (cnt.max(1) as f32)
+        } else {
+            0.0
+        };
+        let avg_out = if interior_sides > 0 {
+            out_sum / (cnt.max(1) as f32)
+        } else {
+            0.0
+        };
+        let border_luma_diff = if interior_sides > 0 {
+            (in_luma - out_luma) / (cnt.max(1) as f32)
+        } else {
+            0.0
+        };
 
-        let score = avg_c * 170.0
-            + min_c * 100.0
-            + border_luma_diff.clamp(0.0, 55.0) * 2.2
+        // Strong weight on paper-margin smoothness (`avg_in`, `in_rough_max`, `in_var_sum`) beats veined marble,
+        // while `side_contrast_bonus` + modest frame penalty handles close-up notebooks with dark top/bottom borders.
+        let score = avg_c * 165.0
+            + min_c * 95.0
+            + side_contrast_bonus
+            + border_luma_diff.clamp(0.0, 80.0) * 1.4
             + avg_out * 1.1
-            + area_ratio * 45.0
-            - avg_in * 7.0
-            - in_rough_max * 5.0
+            + area_ratio * 40.0
+            - avg_in * 6.0
+            - in_rough_max * 4.5
             - in_var_sum * 1.5
+            - no_desk_evidence_penalty
+            - (frame_sides as f32) * 32.0
             - para_err * 220.0;
 
         Some(QuadCandidate {
@@ -1043,11 +1139,21 @@ impl PureRustImageProcessor {
             if used_pos.iter().all(|&up| (up - cand.pos).abs() >= 7.0) {
                 used_pos.push(cand.pos);
                 picked.push((cand.p0, cand.p1));
-                if picked.len() >= 14 {
+                if picked.len() >= 12 {
                     break;
                 }
             }
         }
+        // Always include the outer camera-frame boundary as a fallback side for edge-to-edge notebooks.
+        let end_axis = axis_len.saturating_sub(1) as f32;
+        let end_cross = cross_len.saturating_sub(1) as f32;
+        let frame_seg = match (is_horizontal, near_start_half) {
+            (true, true) => ((0.0, 0.0), (end_cross, 0.0)),
+            (true, false) => ((0.0, end_axis), (end_cross, end_axis)),
+            (false, true) => ((0.0, 0.0), (0.0, end_axis)),
+            (false, false) => ((end_cross, 0.0), (end_cross, end_axis)),
+        };
+        picked.push(frame_seg);
         picked
     }
 
@@ -1334,30 +1440,30 @@ impl PureRustImageProcessor {
             bottom_left: norm(chosen.corners[3]),
         };
 
-        // Shave a subtle 0.8% border inset on interior-detected edges to drop desk-transition fringes.
-        let inset = 0.008_f32;
-        if quad.top_left.x > 0.02 {
+        // Shave a subtle 0.7% inset on interior-detected edges so dark desk-edge fringes vanish cleanly.
+        let inset = 0.007_f32;
+        if quad.top_left.x > 0.015 {
             quad.top_left.x = (quad.top_left.x + inset).min(0.45);
         }
-        if quad.bottom_left.x > 0.02 {
+        if quad.bottom_left.x > 0.015 {
             quad.bottom_left.x = (quad.bottom_left.x + inset).min(0.45);
         }
-        if quad.top_right.x < 0.98 {
+        if quad.top_right.x < 0.985 {
             quad.top_right.x = (quad.top_right.x - inset).max(0.55);
         }
-        if quad.bottom_right.x < 0.98 {
+        if quad.bottom_right.x < 0.985 {
             quad.bottom_right.x = (quad.bottom_right.x - inset).max(0.55);
         }
-        if quad.top_left.y > 0.02 {
+        if quad.top_left.y > 0.015 {
             quad.top_left.y = (quad.top_left.y + inset).min(0.45);
         }
-        if quad.top_right.y > 0.02 {
+        if quad.top_right.y > 0.015 {
             quad.top_right.y = (quad.top_right.y + inset).min(0.45);
         }
-        if quad.bottom_left.y < 0.98 {
+        if quad.bottom_left.y < 0.985 {
             quad.bottom_left.y = (quad.bottom_left.y - inset).max(0.55);
         }
-        if quad.bottom_right.y < 0.98 {
+        if quad.bottom_right.y < 0.985 {
             quad.bottom_right.y = (quad.bottom_right.y - inset).max(0.55);
         }
 
@@ -1695,6 +1801,41 @@ mod tests {
         assert!(quad.top_left.y > 0.10 && quad.top_left.y < 0.22);
         assert!(quad.bottom_left.y > 0.85 && quad.bottom_left.y < 0.96);
 
+        Ok(())
+    }
+
+    #[test]
+    fn crops_full_width_notebook_top_bottom_cloth_preserving_header() -> AppResult<()> {
+        let (w, h) = (600u32, 894u32);
+        let mut img = RgbImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let is_cloth = !(44..=832).contains(&y);
+                if is_cloth {
+                    let stripe = if ((x + y) / 14) % 2 == 0 { 16 } else { 42 };
+                    img.put_pixel(x, y, Rgb([stripe, stripe, stripe + 4]));
+                } else {
+                    // White paper extending edge-to-edge horizontally (`x = 0..600`), with
+                    // header text band around y=62..78 and vertical margin rule at x=45 (`0.075`).
+                    let is_margin_rule = x == 45 && y > 85 && y < 820;
+                    let is_header_ink =
+                        (58..=76).contains(&y) && (18..=110).contains(&x) && (x % 5 < 3);
+                    let is_header_rule = y == 86 && x > 12 && x < 588;
+                    if is_margin_rule || is_header_ink || is_header_rule {
+                        img.put_pixel(x, y, Rgb([45, 50, 60]));
+                    } else {
+                        img.put_pixel(x, y, Rgb([190, 194, 200]));
+                    }
+                }
+            }
+        }
+
+        let proc = PureRustImageProcessor;
+        let quad = proc.detect_quad_from_image(&DynamicImage::ImageRgb8(img))?;
+        assert!(quad.top_left.y > 0.03 && quad.top_left.y < 0.075);
+        assert!(quad.bottom_left.y > 0.90 && quad.bottom_left.y < 0.96);
+        assert!(quad.top_left.x < 0.03);
+        assert!(quad.top_right.x > 0.96);
         Ok(())
     }
 }

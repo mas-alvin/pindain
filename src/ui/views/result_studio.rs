@@ -209,7 +209,12 @@ pub fn ResultStudioView(mut state: Signal<AppState>) -> Element {
                     if let Some(ref preview_url) = session.preview_data_url {
                         img {
                             src: "{preview_url}",
-                            style: "max-width:calc(100% - 40px); max-height:calc(100% - 68px); object-fit:contain; box-shadow:0 0 16px 0 rgba(0, 0, 0, 0.16); background:#FFFFFF;"
+                            style: "max-width:calc(100% - 28px); max-height:calc(100% - 88px); min-height:0; object-fit:contain; box-shadow:0 0 16px 0 rgba(0, 0, 0, 0.16); background:#FFFFFF;"
+                        }
+                    } else if session.is_loading {
+                        div { class: "result-preview-card", style: "align-items:center; text-align:center; padding:28px;",
+                            IconOcrLoader {}
+                            div { style: "font-size:13px; font-weight:600; color:#212121;", "Scanning paper borders & enhancing..." }
                         }
                     } else {
                         div { class: "result-preview-card",
@@ -218,7 +223,7 @@ pub fn ResultStudioView(mut state: Signal<AppState>) -> Element {
                         }
                     }
 
-                    div { class: "result-left-controls",
+                    div { class: "result-left-controls", style: "gap:5px; padding:2px 0; flex-shrink:0;",
                         button {
                             class: "btn-neutral",
                             onclick: move |_| {

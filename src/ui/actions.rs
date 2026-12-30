@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use image::GenericImageView;
 
@@ -34,7 +35,7 @@ pub fn show_error_toast(mut state: Signal<AppState>, title: String, message: Str
         title,
         message,
     });
-    spawn(async move {
+    spawn_forever(async move {
         tokio::time::sleep(Duration::from_millis(5000)).await;
         state.write().toast = None;
     });
@@ -52,7 +53,7 @@ pub fn copy_text_to_clipboard(
         return;
     }
     state.write().copy_pill_visible = true;
-    spawn(async move {
+    spawn_forever(async move {
         tokio::time::sleep(Duration::from_millis(2000)).await;
         state.write().copy_pill_visible = false;
     });
@@ -60,7 +61,7 @@ pub fn copy_text_to_clipboard(
 
 /// Opens the OS file picker, imports a selected image into SQLite, and executes OCR in ResultStudio.
 pub fn import_local_image_via_picker(services: Arc<AppServices>, state: Signal<AppState>) {
-    spawn(async move {
+    spawn_forever(async move {
         let files = match services.host.pick_image_files().await {
             Ok(f) => f,
             Err(err) => {
@@ -122,6 +123,8 @@ pub async fn import_path_and_run_ocr(
             s.upload_format_limit.to_string(),
         );
         st.ocr_session.is_loading = true;
+        st.ocr_session.preview_data_url = None;
+        st.ocr_session.orig_preview_data_url = None;
         st.ocr_session.editable_text = "Scanning paper borders & enhancing image...".to_string();
         st.navigate(AppRoute::ResultStudio);
         res
@@ -174,7 +177,7 @@ pub fn start_capture_session(services: Arc<AppServices>, mut state: Signal<AppSt
         return;
     }
 
-    spawn(async move {
+    spawn_forever(async move {
         let captured = match services.host.capture_source_image().await {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return,
@@ -202,10 +205,12 @@ pub fn start_capture_session(services: Arc<AppServices>, mut state: Signal<AppSt
 
 /// Creates a real synthetic scan document on disk and in SQLite for instant verification.
 pub fn create_sample_scan_document(services: Arc<AppServices>, mut state: Signal<AppState>) {
-    spawn(async move {
+    spawn_forever(async move {
         let (folder_id, settings, sort_order) = {
             let mut st = state.write();
             st.ocr_session.is_loading = true;
+            st.ocr_session.preview_data_url = None;
+            st.ocr_session.orig_preview_data_url = None;
             st.navigate(AppRoute::ResultStudio);
             (
                 st.active_folder_id.clone(),
@@ -240,10 +245,12 @@ pub fn confirm_capture_crop(
     source_png: Vec<u8>,
     rect: SelectionRect,
 ) {
-    spawn(async move {
+    spawn_forever(async move {
         let (folder_id, settings, sort_order) = {
             let mut st = state.write();
             st.ocr_session.is_loading = true;
+            st.ocr_session.preview_data_url = None;
+            st.ocr_session.orig_preview_data_url = None;
             st.navigate(AppRoute::ResultStudio);
             (
                 st.active_folder_id.clone(),
@@ -347,10 +354,15 @@ pub fn open_document_in_studio(
     mut state: Signal<AppState>,
     doc_id: String,
 ) {
-    state.write().ocr_session.is_loading = true;
-    state.write().navigate(AppRoute::ResultStudio);
+    {
+        let mut st = state.write();
+        st.ocr_session.is_loading = true;
+        st.ocr_session.preview_data_url = None;
+        st.ocr_session.orig_preview_data_url = None;
+        st.navigate(AppRoute::ResultStudio);
+    }
 
-    spawn(async move {
+    spawn_forever(async move {
         let svc_bg = services.clone();
         let doc_id_bg = doc_id.clone();
         let res = tokio::task::spawn_blocking(move || -> crate::models::AppResult<_> {
@@ -448,7 +460,7 @@ pub fn apply_studio_quad_crop(
         }
     };
 
-    spawn(async move {
+    spawn_forever(async move {
         let svc_bg = services.clone();
         let res = tokio::task::spawn_blocking(move || -> crate::models::AppResult<_> {
             let png_bytes = svc_bg.apply_page_transform_with_quad(
@@ -500,7 +512,7 @@ pub fn auto_detect_studio_crop(services: Arc<AppServices>, mut state: Signal<App
     let Some(page) = page else {
         return;
     };
-    spawn(async move {
+    spawn_forever(async move {
         let svc_bg = services.clone();
         let res = tokio::task::spawn_blocking(move || -> crate::models::AppResult<QuadPoints> {
             let orig_bytes = svc_bg.read_original_page_bytes(&page)?;
@@ -537,7 +549,7 @@ pub fn run_export_job(
         }
     }
 
-    spawn(async move {
+    spawn_forever(async move {
         let svc_bg = services.clone();
         let name_bg = formatted_name.clone();
         let res = tokio::task::spawn_blocking(move || {

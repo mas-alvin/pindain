@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
 use crate::services::AppServices;
@@ -60,7 +61,7 @@ pub fn HomeLauncherView(mut state: Signal<AppState>) -> Element {
                 if let Some(first) = files.into_iter().next() {
                     let path = first.path();
                     let svc = svc_drop.clone();
-                    spawn(async move {
+                    spawn_forever(async move {
                         actions::import_path_and_run_ocr(svc, state, path).await;
                     });
                 }
