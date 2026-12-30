@@ -1,4 +1,6 @@
 //! Shared async UI action helpers connecting Dioxus views to `AppServices`.
+//! All CPU-intensive image decoding, edge detection, perspective warping, and PDF exports
+//! are offloaded onto `tokio::task::spawn_blocking` so the UI event loop stays non-blocking.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,12 +10,22 @@ use dioxus::prelude::*;
 use image::GenericImageView;
 
 use crate::models::{
-    ClipType, DocumentPage, DownloadStatus, ExportFormat, FilterPreset, QuadPoints, SelectionRect,
-    ToastKind,
+    AppError, ClipType, Document, DocumentPage, DownloadStatus, ExportFormat, FilterPreset,
+    QuadPoints, SelectionRect, ToastKind,
 };
 use crate::services::image_pipeline::{ImageProcessor, PureRustImageProcessor};
 use crate::services::{AppServices, StorageRepository};
 use crate::state::{AppRoute, AppState, ModalState, ToastBanner};
+
+struct PreparedImport {
+    doc: Document,
+    page: DocumentPage,
+    png_bytes: Vec<u8>,
+    preview_url: String,
+    orig_preview_url: Option<String>,
+    orig_dims: (u32, u32),
+    all_docs: Vec<Document>,
+}
 
 /// Shows an error toast banner and dismisses it automatically after 5000ms (`toast.js`).
 pub fn show_error_toast(mut state: Signal<AppState>, title: String, message: String) {
@@ -64,43 +76,92 @@ pub fn import_local_image_via_picker(services: Arc<AppServices>, state: Signal<A
     });
 }
 
-/// Validates and imports an image path, auto-detects paper borders, and opens ResultStudio.
+fn prepare_studio_payload(
+    services: &AppServices,
+    doc: Document,
+    page: DocumentPage,
+    png_bytes: Vec<u8>,
+    sort_order: crate::models::SortOrder,
+) -> PreparedImport {
+    let preview_url = services.processor.to_preview_data_url(&png_bytes, 1400);
+    let orig_bytes = services
+        .read_original_page_bytes(&page)
+        .unwrap_or_else(|_| png_bytes.clone());
+    let orig_dims = image::load_from_memory(&orig_bytes)
+        .map(|im| im.dimensions())
+        .unwrap_or((600, 800));
+    let orig_preview_url = Some(services.processor.to_preview_data_url(&orig_bytes, 1000));
+    let all_docs = services.reload_documents(sort_order).unwrap_or_default();
+    PreparedImport {
+        doc,
+        page,
+        png_bytes,
+        preview_url,
+        orig_preview_url,
+        orig_dims,
+        all_docs,
+    }
+}
+
+/// Validates and imports an image path on a worker thread, auto-detects paper borders, and opens ResultStudio.
 pub async fn import_path_and_run_ocr(
     services: Arc<AppServices>,
-    state: Signal<AppState>,
+    mut state: Signal<AppState>,
     path: PathBuf,
 ) {
-    let (folder_id, settings, sort_order, invalid_title, invalid_msg) = {
-        let st = state.read();
+    let (prev_route, folder_id, settings, sort_order, invalid_title, invalid_msg) = {
+        let mut st = state.write();
+        let prev = st.route.clone();
         let s = st.strings();
-        (
+        let res = (
+            prev,
             st.active_folder_id.clone(),
             st.settings.clone(),
             st.settings.sort_order,
             s.notice.to_string(),
             s.upload_format_limit.to_string(),
-        )
+        );
+        st.ocr_session.is_loading = true;
+        st.ocr_session.editable_text = "Scanning paper borders & enhancing image...".to_string();
+        st.navigate(AppRoute::ResultStudio);
+        res
     };
 
-    let (doc, page, png_bytes) = match services.import_image_file(&path, &folder_id) {
-        Ok(res) => res,
-        Err(_) => {
-            show_error_toast(state, invalid_title, invalid_msg);
+    let svc_bg = services.clone();
+    let prepared_res = tokio::task::spawn_blocking(move || -> crate::models::AppResult<PreparedImport> {
+        let (doc, page, png_bytes) = svc_bg.import_image_file(&path, &folder_id)?;
+        Ok(prepare_studio_payload(
+            &svc_bg, doc, page, png_bytes, sort_order,
+        ))
+    })
+    .await;
+
+    let prepared = match prepared_res {
+        Ok(Ok(p)) => p,
+        Ok(Err(err)) => {
+            let mut st = state.write();
+            st.ocr_session.is_loading = false;
+            st.ocr_session.editable_text.clear();
+            st.navigate(prev_route);
+            drop(st);
+            let detail = match err {
+                AppError::Validation(_) => format!("{invalid_msg} ({err})"),
+                other => format!("Failed loading image: {other}"),
+            };
+            show_error_toast(state, invalid_title, detail);
+            return;
+        }
+        Err(join_err) => {
+            let mut st = state.write();
+            st.ocr_session.is_loading = false;
+            st.navigate(prev_route);
+            drop(st);
+            show_error_toast(state, invalid_title, format!("Worker task error: {join_err}"));
             return;
         }
     };
 
-    finish_import_and_ocr(
-        services,
-        state,
-        doc,
-        page,
-        png_bytes,
-        ClipType::LocalFile,
-        settings,
-        sort_order,
-    )
-    .await;
+    finish_prepared_and_ocr(services, state, prepared, ClipType::LocalFile, settings).await;
 }
 
 /// Captures a desktop screenshot (or falls back cleanly to sample scan PNG) and opens `CaptureCanvas`.
@@ -118,7 +179,6 @@ pub fn start_capture_session(services: Arc<AppServices>, mut state: Signal<AppSt
             Ok(Some(bytes)) => bytes,
             Ok(None) => return,
             Err(_) => {
-                // Clean-room fallback on headless/minimal environments without grim/scrot.
                 match PureRustImageProcessor::generate_sample_scan_png(780, 440) {
                     Ok(bytes) => bytes,
                     Err(err) => {
@@ -130,7 +190,7 @@ pub fn start_capture_session(services: Arc<AppServices>, mut state: Signal<AppSt
             }
         };
 
-        let preview_url = services.processor.to_png_data_url(&captured);
+        let preview_url = services.processor.to_preview_data_url(&captured, 1400);
         let mut st = state.write();
         st.ocr_session.clip_type = ClipType::Screenshot;
         st.ocr_session.capture_source_png = Some(captured);
@@ -141,34 +201,34 @@ pub fn start_capture_session(services: Arc<AppServices>, mut state: Signal<AppSt
 }
 
 /// Creates a real synthetic scan document on disk and in SQLite for instant verification.
-pub fn create_sample_scan_document(services: Arc<AppServices>, state: Signal<AppState>) {
+pub fn create_sample_scan_document(services: Arc<AppServices>, mut state: Signal<AppState>) {
     spawn(async move {
-        let Ok(png_bytes) = PureRustImageProcessor::generate_sample_scan_png(640, 880) else {
-            return;
-        };
         let (folder_id, settings, sort_order) = {
-            let st = state.read();
+            let mut st = state.write();
+            st.ocr_session.is_loading = true;
+            st.navigate(AppRoute::ResultStudio);
             (
                 st.active_folder_id.clone(),
                 st.settings.clone(),
                 st.settings.sort_order,
             )
         };
-        let title = format!("Scan_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
-        if let Ok((doc, page, bytes)) =
-            services.import_png_bytes(&title, &png_bytes, &folder_id, ClipType::LocalFile)
-        {
-            finish_import_and_ocr(
-                services,
-                state,
-                doc,
-                page,
-                bytes,
-                ClipType::LocalFile,
-                settings,
-                sort_order,
-            )
-            .await;
+        let svc_bg = services.clone();
+        let res = tokio::task::spawn_blocking(move || -> crate::models::AppResult<PreparedImport> {
+            let png_bytes = PureRustImageProcessor::generate_sample_scan_png(640, 880)?;
+            let title = format!("Scan_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
+            let (doc, page, bytes) =
+                svc_bg.import_png_bytes(&title, &png_bytes, &folder_id, ClipType::LocalFile)?;
+            Ok(prepare_studio_payload(
+                &svc_bg, doc, page, bytes, sort_order,
+            ))
+        })
+        .await;
+
+        if let Ok(Ok(prepared)) = res {
+            finish_prepared_and_ocr(services, state, prepared, ClipType::LocalFile, settings).await;
+        } else {
+            state.write().ocr_session.is_loading = false;
         }
     });
 }
@@ -176,91 +236,79 @@ pub fn create_sample_scan_document(services: Arc<AppServices>, state: Signal<App
 /// Crops the active `CaptureCanvas` selection, saves to SQLite, and runs OCR in `ResultStudio`.
 pub fn confirm_capture_crop(
     services: Arc<AppServices>,
-    state: Signal<AppState>,
+    mut state: Signal<AppState>,
     source_png: Vec<u8>,
     rect: SelectionRect,
 ) {
     spawn(async move {
         let (folder_id, settings, sort_order) = {
-            let st = state.read();
+            let mut st = state.write();
+            st.ocr_session.is_loading = true;
+            st.navigate(AppRoute::ResultStudio);
             (
                 st.active_folder_id.clone(),
                 st.settings.clone(),
                 st.settings.sort_order,
             )
         };
-        let (doc, page, cropped_png) =
-            match services.import_cropped_capture(&source_png, &rect, &folder_id) {
-                Ok(res) => res,
-                Err(err) => {
-                    let title = state.read().strings().notice.to_string();
-                    show_error_toast(state, title, err.to_string());
-                    return;
-                }
-            };
-        finish_import_and_ocr(
-            services,
-            state,
-            doc,
-            page,
-            cropped_png,
-            ClipType::Screenshot,
-            settings,
-            sort_order,
-        )
+        let svc_bg = services.clone();
+        let res = tokio::task::spawn_blocking(move || -> crate::models::AppResult<PreparedImport> {
+            let (doc, page, cropped_png) =
+                svc_bg.import_cropped_capture(&source_png, &rect, &folder_id)?;
+            Ok(prepare_studio_payload(
+                &svc_bg,
+                doc,
+                page,
+                cropped_png,
+                sort_order,
+            ))
+        })
         .await;
+
+        match res {
+            Ok(Ok(prepared)) => {
+                finish_prepared_and_ocr(services, state, prepared, ClipType::Screenshot, settings)
+                    .await;
+            }
+            Ok(Err(err)) => {
+                state.write().ocr_session.is_loading = false;
+                let title = state.read().strings().notice.to_string();
+                show_error_toast(state, title, err.to_string());
+            }
+            Err(err) => {
+                state.write().ocr_session.is_loading = false;
+                let title = state.read().strings().notice.to_string();
+                show_error_toast(state, title, format!("Worker failed: {err}"));
+            }
+        }
     });
 }
 
-fn load_original_preview_and_dims(
-    services: &AppServices,
-    page: &DocumentPage,
-    fallback_bytes: &[u8],
-) -> (Option<String>, (u32, u32)) {
-    let orig_bytes = services
-        .read_original_page_bytes(page)
-        .unwrap_or_else(|_| fallback_bytes.to_vec());
-    let dims = image::load_from_memory(&orig_bytes)
-        .map(|im| im.dimensions())
-        .unwrap_or((600, 800));
-    let url = services.processor.to_png_data_url(&orig_bytes);
-    (Some(url), dims)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn finish_import_and_ocr(
+async fn finish_prepared_and_ocr(
     services: Arc<AppServices>,
     mut state: Signal<AppState>,
-    doc: crate::models::Document,
-    page: DocumentPage,
-    png_bytes: Vec<u8>,
+    prepared: PreparedImport,
     clip_type: ClipType,
     settings: crate::models::AppSettings,
-    sort_order: crate::models::SortOrder,
 ) {
-    let preview_url = services.processor.to_png_data_url(&png_bytes);
-    let b64 = services.processor.encode_base64(&png_bytes);
-    let (orig_url, orig_dims) = load_original_preview_and_dims(&services, &page, &png_bytes);
-    let doc_id = doc.id.clone();
-    let page_id = page.id.clone();
-    let rot = page.rotation_deg;
-    let flt = page.filter_mode;
-    let quad = page.crop_quad;
+    let doc_id = prepared.doc.id.clone();
+    let page_id = prepared.page.id.clone();
+    let rot = prepared.page.rotation_deg;
+    let flt = prepared.page.filter_mode;
+    let quad = prepared.page.crop_quad;
 
     {
         let mut st = state.write();
-        if let Ok(all_docs) = services.reload_documents(sort_order) {
-            st.documents = all_docs;
-        }
+        st.documents = prepared.all_docs;
         st.selected_document_id = Some(doc_id.clone());
-        st.active_pages = vec![page];
+        st.active_pages = vec![prepared.page];
         st.ocr_session.document_id = Some(doc_id.clone());
         st.ocr_session.page_id = Some(page_id.clone());
         st.ocr_session.clip_type = clip_type;
-        st.ocr_session.image_base64 = Some(b64);
-        st.ocr_session.preview_data_url = Some(preview_url);
-        st.ocr_session.orig_preview_data_url = orig_url;
-        st.ocr_session.orig_dimensions = orig_dims;
+        st.ocr_session.image_base64 = None;
+        st.ocr_session.preview_data_url = Some(prepared.preview_url);
+        st.ocr_session.orig_preview_data_url = prepared.orig_preview_url;
+        st.ocr_session.orig_dimensions = prepared.orig_dims;
         st.ocr_session.crop_quad = quad;
         st.ocr_session.crop_editing = false;
         st.ocr_session.active_corner_idx = None;
@@ -271,7 +319,7 @@ async fn finish_import_and_ocr(
         st.navigate(AppRoute::ResultStudio);
     }
 
-    match services.run_ocr(&png_bytes, &settings).await {
+    match services.run_ocr(&prepared.png_bytes, &settings).await {
         Ok(resp) => {
             let text = resp.to_plain_text();
             let _ = services.storage.update_page_ocr_text(&page_id, &doc_id, &text);
@@ -293,45 +341,71 @@ async fn finish_import_and_ocr(
     }
 }
 
-/// Loads an existing persisted document from SQLite into `ResultStudio`.
+/// Loads an existing persisted document from SQLite into `ResultStudio` without blocking UI.
 pub fn open_document_in_studio(
     services: Arc<AppServices>,
     mut state: Signal<AppState>,
     doc_id: String,
 ) {
-    let Ok(pages) = services.storage.list_pages(&doc_id) else {
-        return;
-    };
-    let Some(first_page) = pages.first().cloned() else {
-        return;
-    };
-    let Ok(png_bytes) = services.read_page_bytes(&first_page) else {
-        return;
-    };
-    let preview_url = services.processor.to_png_data_url(&png_bytes);
-    let b64 = services.processor.encode_base64(&png_bytes);
-    let (orig_url, orig_dims) = load_original_preview_and_dims(&services, &first_page, &png_bytes);
+    state.write().ocr_session.is_loading = true;
+    state.write().navigate(AppRoute::ResultStudio);
 
-    let mut st = state.write();
-    st.selected_document_id = Some(doc_id.clone());
-    st.active_pages = pages;
-    st.ocr_session.document_id = Some(doc_id);
-    st.ocr_session.page_id = Some(first_page.id);
-    st.ocr_session.image_base64 = Some(b64);
-    st.ocr_session.preview_data_url = Some(preview_url);
-    st.ocr_session.orig_preview_data_url = orig_url;
-    st.ocr_session.orig_dimensions = orig_dims;
-    st.ocr_session.crop_quad = first_page.crop_quad;
-    st.ocr_session.crop_editing = false;
-    st.ocr_session.active_corner_idx = None;
-    st.ocr_session.rotation_deg = first_page.rotation_deg;
-    st.ocr_session.filter = first_page.filter_mode;
-    st.ocr_session.editable_text = first_page.ocr_text;
-    st.ocr_session.is_loading = false;
-    st.navigate(AppRoute::ResultStudio);
+    spawn(async move {
+        let svc_bg = services.clone();
+        let doc_id_bg = doc_id.clone();
+        let res = tokio::task::spawn_blocking(move || -> crate::models::AppResult<_> {
+            let pages = svc_bg.storage.list_pages(&doc_id_bg)?;
+            let first_page = pages
+                .first()
+                .cloned()
+                .ok_or_else(|| AppError::NotFound("Document has no pages".into()))?;
+            let png_bytes = svc_bg.read_page_bytes(&first_page)?;
+            let preview_url = svc_bg.processor.to_preview_data_url(&png_bytes, 1400);
+            let orig_bytes = svc_bg
+                .read_original_page_bytes(&first_page)
+                .unwrap_or(png_bytes);
+            let orig_dims = image::load_from_memory(&orig_bytes)
+                .map(|im| im.dimensions())
+                .unwrap_or((600, 800));
+            let orig_url = Some(svc_bg.processor.to_preview_data_url(&orig_bytes, 1000));
+            Ok((pages, first_page, preview_url, orig_url, orig_dims))
+        })
+        .await;
+
+        match res {
+            Ok(Ok((pages, first_page, preview_url, orig_url, orig_dims))) => {
+                let mut st = state.write();
+                st.selected_document_id = Some(doc_id.clone());
+                st.active_pages = pages;
+                st.ocr_session.document_id = Some(doc_id);
+                st.ocr_session.page_id = Some(first_page.id);
+                st.ocr_session.image_base64 = None;
+                st.ocr_session.preview_data_url = Some(preview_url);
+                st.ocr_session.orig_preview_data_url = orig_url;
+                st.ocr_session.orig_dimensions = orig_dims;
+                st.ocr_session.crop_quad = first_page.crop_quad;
+                st.ocr_session.crop_editing = false;
+                st.ocr_session.active_corner_idx = None;
+                st.ocr_session.rotation_deg = first_page.rotation_deg;
+                st.ocr_session.filter = first_page.filter_mode;
+                st.ocr_session.editable_text = first_page.ocr_text;
+                st.ocr_session.is_loading = false;
+            }
+            Ok(Err(err)) => {
+                state.write().ocr_session.is_loading = false;
+                let title = state.read().strings().notice.to_string();
+                show_error_toast(state, title, err.to_string());
+            }
+            Err(err) => {
+                state.write().ocr_session.is_loading = false;
+                let title = state.read().strings().notice.to_string();
+                show_error_toast(state, title, format!("Worker failed: {err}"));
+            }
+        }
+    });
 }
 
-/// Applies real rotation & image filter via `PureRustImageProcessor` (preserving active crop quad) and persists to disk/SQLite.
+/// Applies real rotation & image filter via `PureRustImageProcessor` (preserving active crop quad) off-thread.
 pub fn apply_studio_transform(
     services: Arc<AppServices>,
     state: Signal<AppState>,
@@ -342,7 +416,7 @@ pub fn apply_studio_transform(
     apply_studio_quad_crop(services, state, rotation_deg, quad, filter);
 }
 
-/// Applies an updated 4-corner `QuadPoints` crop, rotation, and scan filter to the active page.
+/// Applies an updated 4-corner `QuadPoints` crop, rotation, and scan filter to the active page off-thread.
 pub fn apply_studio_quad_crop(
     services: Arc<AppServices>,
     mut state: Signal<AppState>,
@@ -351,50 +425,73 @@ pub fn apply_studio_quad_crop(
     filter: FilterPreset,
 ) {
     let (mut page, sort_order) = {
-        let st = state.read();
+        let mut st = state.write();
         let sort = st.settings.sort_order;
-        match st.active_pages.first() {
-            Some(p) => (p.clone(), sort),
+        match st.active_pages.first().cloned() {
+            Some(p) => {
+                st.ocr_session.is_loading = true;
+                st.ocr_session.rotation_deg = rotation_deg % 360;
+                st.ocr_session.crop_quad = crop_quad;
+                st.ocr_session.filter = filter;
+                st.ocr_session.crop_editing = false;
+                st.ocr_session.active_corner_idx = None;
+                (p, sort)
+            }
             None => {
-                drop(st);
-                let mut st_w = state.write();
-                st_w.ocr_session.rotation_deg = rotation_deg % 360;
-                st_w.ocr_session.crop_quad = crop_quad;
-                st_w.ocr_session.filter = filter;
-                st_w.ocr_session.crop_editing = false;
-                st_w.ocr_session.active_corner_idx = None;
+                st.ocr_session.rotation_deg = rotation_deg % 360;
+                st.ocr_session.crop_quad = crop_quad;
+                st.ocr_session.filter = filter;
+                st.ocr_session.crop_editing = false;
+                st.ocr_session.active_corner_idx = None;
                 return;
             }
         }
     };
 
-    match services.apply_page_transform_with_quad(&mut page, rotation_deg, crop_quad, filter) {
-        Ok(png_bytes) => {
-            let url = services.processor.to_png_data_url(&png_bytes);
-            let b64 = services.processor.encode_base64(&png_bytes);
-            let mut st = state.write();
-            st.ocr_session.rotation_deg = page.rotation_deg;
-            st.ocr_session.crop_quad = page.crop_quad;
-            st.ocr_session.filter = page.filter_mode;
-            st.ocr_session.preview_data_url = Some(url);
-            st.ocr_session.image_base64 = Some(b64);
-            st.ocr_session.crop_editing = false;
-            st.ocr_session.active_corner_idx = None;
-            if let Some(p) = st.active_pages.first_mut() {
-                *p = page;
+    spawn(async move {
+        let svc_bg = services.clone();
+        let res = tokio::task::spawn_blocking(move || -> crate::models::AppResult<_> {
+            let png_bytes = svc_bg.apply_page_transform_with_quad(
+                &mut page,
+                rotation_deg,
+                crop_quad,
+                filter,
+            )?;
+            let url = svc_bg.processor.to_preview_data_url(&png_bytes, 1400);
+            let docs = svc_bg.reload_documents(sort_order)?;
+            Ok((page, url, docs))
+        })
+        .await;
+
+        match res {
+            Ok(Ok((updated_page, url, docs))) => {
+                let mut st = state.write();
+                st.ocr_session.is_loading = false;
+                st.ocr_session.rotation_deg = updated_page.rotation_deg;
+                st.ocr_session.crop_quad = updated_page.crop_quad;
+                st.ocr_session.filter = updated_page.filter_mode;
+                st.ocr_session.preview_data_url = Some(url);
+                st.ocr_session.image_base64 = None;
+                st.documents = docs;
+                if let Some(p) = st.active_pages.first_mut() {
+                    *p = updated_page;
+                }
             }
-            if let Ok(reloaded) = services.reload_documents(sort_order) {
-                st.documents = reloaded;
+            Ok(Err(err)) => {
+                state.write().ocr_session.is_loading = false;
+                let title = state.read().strings().notice.to_string();
+                show_error_toast(state, title, err.to_string());
+            }
+            Err(err) => {
+                state.write().ocr_session.is_loading = false;
+                let title = state.read().strings().notice.to_string();
+                show_error_toast(state, title, format!("Worker failed: {err}"));
             }
         }
-        Err(err) => {
-            let title = state.read().strings().notice.to_string();
-            show_error_toast(state, title, err.to_string());
-        }
-    }
+    });
 }
 
-/// Re-runs automatic paper corner detection on `_orig.png` inside Crop editing mode.
+/// Re-runs automatic paper corner detection on `_orig.png` inside Crop editing mode off-thread.
 pub fn auto_detect_studio_crop(services: Arc<AppServices>, mut state: Signal<AppState>) {
     let page = {
         let st = state.read();
@@ -403,14 +500,20 @@ pub fn auto_detect_studio_crop(services: Arc<AppServices>, mut state: Signal<App
     let Some(page) = page else {
         return;
     };
-    if let Ok(orig_bytes) = services.read_original_page_bytes(&page)
-        && let Ok(quad) = services.processor.detect_document_quad(&orig_bytes)
-    {
-        state.write().ocr_session.crop_quad = quad;
-    }
+    spawn(async move {
+        let svc_bg = services.clone();
+        let res = tokio::task::spawn_blocking(move || -> crate::models::AppResult<QuadPoints> {
+            let orig_bytes = svc_bg.read_original_page_bytes(&page)?;
+            svc_bg.processor.detect_document_quad(&orig_bytes)
+        })
+        .await;
+        if let Ok(Ok(quad)) = res {
+            state.write().ocr_session.crop_quad = quad;
+        }
+    });
 }
 
-/// Exports a persisted document in the chosen `ExportFormat` (`PdfMatchPhoto`, `PdfA4`, `ImageJpg`, `ImagePng`).
+/// Exports a persisted document in the chosen `ExportFormat` (`PdfMatchPhoto`, `PdfA4`, `ImageJpg`, `ImagePng`) off-thread.
 pub fn run_export_job(
     services: Arc<AppServices>,
     mut state: Signal<AppState>,
@@ -435,20 +538,31 @@ pub fn run_export_job(
     }
 
     spawn(async move {
-        let res = services.export_document(&document_id, &target_dir, &formatted_name, format);
+        let svc_bg = services.clone();
+        let name_bg = formatted_name.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            svc_bg.export_document(&document_id, &target_dir, &name_bg, format)
+        })
+        .await;
+
         let mut st = state.write();
         if let Some(item) = st.downloads.iter_mut().find(|d| d.down_id == down_id) {
             match res {
-                Ok((out_path, bytes)) => {
+                Ok(Ok((out_path, bytes))) => {
                     item.status = DownloadStatus::Done;
                     item.total_bytes = bytes;
                     item.offset_bytes = bytes;
                     item.target_path = Some(out_path.to_string_lossy().into_owned());
                     let _ = services.storage.record_export_job(item);
                 }
-                Err(err) => {
+                Ok(Err(err)) => {
                     item.status = DownloadStatus::Failed;
                     item.error_message = Some(err.to_string());
+                    let _ = services.storage.record_export_job(item);
+                }
+                Err(join_err) => {
+                    item.status = DownloadStatus::Failed;
+                    item.error_message = Some(format!("Export worker failed: {join_err}"));
                     let _ = services.storage.record_export_job(item);
                 }
             }

@@ -109,6 +109,7 @@ pub enum ApiEnvironment {
 pub enum SupportedImageFormat {
     Jpg,
     Jpeg,
+    Jfif,
     Png,
     Bmp,
     Gif,
@@ -122,6 +123,7 @@ impl SupportedImageFormat {
         match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
             "jpg" => Some(Self::Jpg),
             "jpeg" => Some(Self::Jpeg),
+            "jfif" => Some(Self::Jfif),
             "png" => Some(Self::Png),
             "bmp" => Some(Self::Bmp),
             "gif" => Some(Self::Gif),

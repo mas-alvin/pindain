@@ -8,14 +8,23 @@ use std::path::Path;
 
 use base64::Engine as _;
 use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::FilterType;
-use image::{DynamicImage, GenericImageView, GrayImage, ImageBuffer, ImageFormat, Luma, Rgb, RgbImage};
+use image::{
+    DynamicImage, ExtendedColorType, GenericImageView, GrayImage, ImageBuffer, ImageDecoder,
+    ImageEncoder, ImageReader, Luma, Rgb, RgbImage,
+};
 use imageproc::contours::find_contours_with_threshold;
 use imageproc::contrast::otsu_level;
+use imageproc::edges::canny;
+use imageproc::filter::gaussian_blur_f32;
 use imageproc::geometric_transformations::{warp_into, Interpolation, Projection};
 use imageproc::geometry::{approximate_polygon_dp, arc_length, contour_area, convex_hull};
-use imageproc::gradients::sobel_gradient_map;
+use imageproc::gradients::{horizontal_sobel, vertical_sobel};
 use imageproc::point::Point;
+
+/// Maximum working/storage long edge (`~2600px` = 5+ MP, crisp A4 print detail without stalling 22MP+ phone cameras).
+const MAX_SCAN_LONG_EDGE: u32 = 2600;
 
 use crate::models::{
     AppError, AppResult, FilterPreset, NormalizedPoint, QuadPoints, SelectionRect,
@@ -67,6 +76,9 @@ pub trait ImageProcessor: Send + Sync {
 
     /// Encodes PNG bytes into a `data:image/png;base64,...` URL for UI preview.
     fn to_png_data_url(&self, png_bytes: &[u8]) -> String;
+
+    /// Encodes a downscaled JPEG `data:image/jpeg;base64,...` preview URL so large scans render instantaneously in UI.
+    fn to_preview_data_url(&self, image_bytes: &[u8], max_edge: u32) -> String;
 }
 
 /// Pure-Rust implementation backed by `image` and `imageproc`.
@@ -80,11 +92,98 @@ struct QuadCandidate {
 }
 
 impl PureRustImageProcessor {
-    /// Encodes a `DynamicImage` into PNG bytes cleanly.
+    /// Encodes a `DynamicImage` into fast-compressed PNG bytes cleanly.
     pub fn encode_png(img: &DynamicImage) -> AppResult<Vec<u8>> {
+        let rgb = img.to_rgb8();
+        let (w, h) = rgb.dimensions();
         let mut cursor = Cursor::new(Vec::new());
-        img.write_to(&mut cursor, ImageFormat::Png)?;
+        let enc = PngEncoder::new_with_quality(
+            &mut cursor,
+            CompressionType::Fast,
+            PngFilterType::Sub,
+        );
+        enc.write_image(rgb.as_raw(), w, h, ExtendedColorType::Rgb8)?;
         Ok(cursor.into_inner())
+    }
+
+    /// Reads and validates an image file on disk into an EXIF-oriented, resolution-bounded `DynamicImage`.
+    pub fn decode_validated_image(&self, path: &Path) -> AppResult<DynamicImage> {
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image");
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+        if !SupportedImageFormat::is_supported_extension(ext) {
+            return Err(AppError::Validation(format!(
+                "Unsupported file extension '.{ext}' on '{name}'"
+            )));
+        }
+        let raw = std::fs::read(path).map_err(|e| {
+            AppError::Validation(format!("Cannot read file '{name}': {e}"))
+        })?;
+        Self::decode_validated_bytes(&raw, name)
+    }
+
+    /// Decodes image bytes using magic-byte sniffing, applies EXIF orientation, and caps giant camera resolutions.
+    pub fn decode_validated_bytes(raw: &[u8], label: &str) -> AppResult<DynamicImage> {
+        if raw.is_empty() {
+            return Err(AppError::Validation(format!(
+                "Image file '{label}' is empty (0 bytes)"
+            )));
+        }
+        if let Some(hint) = Self::detect_unsupported_container_hint(raw) {
+            return Err(AppError::Validation(format!(
+                "File '{label}' uses unsupported container ({hint}); please convert it to standard JPG or PNG"
+            )));
+        }
+
+        let reader = ImageReader::new(Cursor::new(raw))
+            .with_guessed_format()
+            .map_err(|e| {
+                AppError::Validation(format!("Cannot inspect header of '{label}': {e}"))
+            })?;
+        let mut decoder = reader.into_decoder().map_err(|e| {
+            AppError::Validation(format!(
+                "Unsupported or corrupted image data in '{label}': {e}"
+            ))
+        })?;
+        let orientation = decoder
+            .orientation()
+            .unwrap_or(image::metadata::Orientation::NoTransforms);
+        let mut decoded = DynamicImage::from_decoder(decoder).map_err(|e| {
+            AppError::Validation(format!("Failed decoding '{label}': {e}"))
+        })?;
+        decoded.apply_orientation(orientation);
+
+        let (w, h) = decoded.dimensions();
+        if w == 0 || h == 0 {
+            return Err(AppError::Validation(format!(
+                "Image '{label}' has zero dimensions"
+            )));
+        }
+        if w.max(h) > MAX_SCAN_LONG_EDGE {
+            decoded = decoded.resize(MAX_SCAN_LONG_EDGE, MAX_SCAN_LONG_EDGE, FilterType::Lanczos3);
+        }
+        Ok(decoded)
+    }
+
+    fn detect_unsupported_container_hint(raw: &[u8]) -> Option<&'static str> {
+        if raw.len() >= 12 && &raw[4..8] == b"ftyp" {
+            let brand = &raw[8..12];
+            if matches!(brand, b"heic" | b"heix" | b"hevc" | b"mif1" | b"msf1") {
+                return Some("HEIC/HEIF");
+            }
+            if matches!(brand, b"avif" | b"avis") {
+                return Some("AVIF");
+            }
+        }
+        if raw.starts_with(b"%PDF") {
+            return Some("PDF document");
+        }
+        if raw.starts_with(b"PK\x03\x04") {
+            return Some("ZIP/Office archive");
+        }
+        None
     }
 
     /// Creates a clean synthetic sample scan page PNG (useful for tests & demo scan).
@@ -440,7 +539,7 @@ impl PureRustImageProcessor {
             let y_blur = y_blur_map[i];
             let bg_luma = 0.299 * bg_r[i] + 0.587 * bg_g[i] + 0.114 * bg_b[i];
             // Attenuate sharpening inside very dark shadowed edges so JPEG grain doesn't turn speckled.
-            let sharp_gain = 1.05 * ((bg_luma - 32.0) / 110.0).clamp(0.25, 1.0);
+            let sharp_gain = 0.85 * ((bg_luma - 32.0) / 110.0).clamp(0.25, 1.0);
             let y_sharp = (y_div + sharp_gain * (y_div - y_blur)).clamp(0.0, 255.0);
 
             match filter {
@@ -522,8 +621,8 @@ impl PureRustImageProcessor {
         }
         let c1 = a1.0 * a2.1 - a1.1 * a2.0;
         let c2 = b1.0 * b2.1 - b1.1 * b2.0;
-        let px = (c1 * dbx - dax * c2) / denom;
-        let py = (c1 * dby - day * c2) / denom;
+        let px = (dax * c2 - c1 * dbx) / denom;
+        let py = (day * c2 - c1 * dby) / denom;
         if px.is_finite() && py.is_finite() {
             Some((px, py))
         } else {
@@ -618,28 +717,74 @@ impl PureRustImageProcessor {
         acc.abs() * 0.5
     }
 
-    fn point_in_quad(x: f32, y: f32, q: &[(f32, f32); 4]) -> bool {
-        let mut pos = false;
-        let mut neg = false;
+    fn max_corner_cos_deviation(q: &[(f32, f32); 4]) -> f32 {
+        let mut max_abs_cos = 0.0_f32;
         for i in 0..4 {
-            let (ax, ay) = q[i];
-            let (bx, by) = q[(i + 1) % 4];
-            let cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
-            if cross > 0.0 {
-                pos = true;
-            } else if cross < 0.0 {
-                neg = true;
+            let prev = q[(i + 3) % 4];
+            let curr = q[i];
+            let next = q[(i + 1) % 4];
+            let v1 = (prev.0 - curr.0, prev.1 - curr.1);
+            let v2 = (next.0 - curr.0, next.1 - curr.1);
+            let n1 = (v1.0 * v1.0 + v1.1 * v1.1).sqrt();
+            let n2 = (v2.0 * v2.0 + v2.1 * v2.1).sqrt();
+            if n1 < 1e-3 || n2 < 1e-3 {
+                return 1.0;
             }
+            let cos_a = ((v1.0 * v2.0 + v1.1 * v2.1) / (n1 * n2)).abs();
+            max_abs_cos = max_abs_cos.max(cos_a);
         }
-        !(pos && neg)
+        max_abs_cos
     }
 
-    fn evaluate_quad_candidate(
-        mut corners: [(f32, f32); 4],
-        closed_luma: &GrayImage,
-        sobel: &image::ImageBuffer<Luma<u16>, Vec<u16>>,
+    fn segment_directional_continuity(
+        a: (f32, f32),
+        b: (f32, f32),
+        dir_grad: &ImageBuffer<Luma<i16>, Vec<i16>>,
+        edges: &GrayImage,
         pw: u32,
         ph: u32,
+        is_horizontal: bool,
+    ) -> f32 {
+        let mut hits = 0u32;
+        let samples = 20u32;
+        let max_x = pw.saturating_sub(1) as i32;
+        let max_y = ph.saturating_sub(1) as i32;
+        for k in 1..samples {
+            let f = (k as f32) / (samples as f32);
+            let px = (a.0 + (b.0 - a.0) * f).round() as i32;
+            let py = (a.1 + (b.1 - a.1) * f).round() as i32;
+            let mut matched = false;
+            for off in -2..=2 {
+                let (sx, sy) = if is_horizontal {
+                    (px.clamp(1, (max_x - 1).max(1)) as u32, (py + off).clamp(1, (max_y - 1).max(1)) as u32)
+                } else {
+                    ((px + off).clamp(1, (max_x - 1).max(1)) as u32, py.clamp(1, (max_y - 1).max(1)) as u32)
+                };
+                if i32::from(dir_grad.get_pixel(sx, sy).0[0]).abs() >= 9
+                    || edges.get_pixel(sx, sy).0[0] > 0
+                {
+                    matched = true;
+                    break;
+                }
+            }
+            if matched {
+                hits += 1;
+            }
+        }
+        (hits as f32) / ((samples - 1) as f32)
+    }
+
+    /// Unified geometric + margin-uniformity scorer favoring true paper sheets even on light/textured marble.
+    #[allow(clippy::too_many_arguments)]
+    fn score_quad_unified(
+        mut corners: [(f32, f32); 4],
+        proxy_luma: &GrayImage,
+        gx: &ImageBuffer<Luma<i16>, Vec<i16>>,
+        gy: &ImageBuffer<Luma<i16>, Vec<i16>>,
+        edges: &GrayImage,
+        pw: u32,
+        ph: u32,
+        is_radon: bool,
     ) -> Option<QuadCandidate> {
         let max_x = pw.saturating_sub(1) as f32;
         let max_y = ph.saturating_sub(1) as f32;
@@ -660,7 +805,7 @@ impl PureRustImageProcessor {
         let img_area = (pw as f32) * (ph as f32);
         let area = Self::quad_area(&ordered);
         let area_ratio = area / img_area.max(1.0);
-        if !(0.20..=0.95).contains(&area_ratio) {
+        if !(0.22..=0.94).contains(&area_ratio) {
             return None;
         }
 
@@ -674,81 +819,319 @@ impl PureRustImageProcessor {
             }
         }
 
-        // Verify inside-paper is brighter than outside desk and measure edge Sobel alignment.
-        let mut inside_sum = 0.0_f64;
-        let mut inside_n = 0u64;
-        let mut outside_sum = 0.0_f64;
-        let mut outside_n = 0u64;
-        let step = 4u32;
-        for y in (0..ph).step_by(step as usize) {
-            for x in (0..pw).step_by(step as usize) {
-                let v = f64::from(closed_luma.get_pixel(x, y).0[0]);
-                if Self::point_in_quad(x as f32, y as f32, &ordered) {
-                    inside_sum += v;
-                    inside_n += 1;
-                } else {
-                    outside_sum += v;
-                    outside_n += 1;
-                }
-            }
-        }
-        if inside_n == 0 || outside_n == 0 {
-            return None;
-        }
-        let inside_mean = (inside_sum / inside_n as f64) as f32;
-        let outside_mean = (outside_sum / outside_n as f64) as f32;
-        let contrast = inside_mean - outside_mean;
-        if contrast < 14.0 {
+        let max_cos = if is_radon { 0.22 } else { 0.26 };
+        if Self::max_corner_cos_deviation(&ordered) > max_cos {
             return None;
         }
 
-        // Measure Sobel gradient along the 4 edges (ignores smooth shadow edges mid-paper!).
-        let mut edge_grad_sum = 0.0_f32;
-        let mut edge_samples = 0u32;
-        for i in 0..4 {
-            let (ax, ay) = ordered[i];
-            let (bx, by) = ordered[(i + 1) % 4];
-            // Skip frame-boundary clamped segments so border frame doesn't dilute interior edge score.
-            let is_frame_edge = (ax <= 1.0 && bx <= 1.0)
-                || (ax >= max_x - 1.0 && bx >= max_x - 1.0)
-                || (ay <= 1.0 && by <= 1.0)
-                || (ay >= max_y - 1.0 && by >= max_y - 1.0);
-            if is_frame_edge {
-                continue;
-            }
-            for s in 1..20 {
-                let t = (s as f32) / 20.0;
-                let sx = (ax + (bx - ax) * t).round().clamp(1.0, max_x - 1.0) as u32;
-                let sy = (ay + (by - ay) * t).round().clamp(1.0, max_y - 1.0) as u32;
-                let mut local_peak = 0u16;
-                for dy in -2_i32..=2 {
-                    for dx in -2_i32..=2 {
-                        let px = (sx as i32 + dx).clamp(0, (pw - 1) as i32) as u32;
-                        let py = (sy as i32 + dy).clamp(0, (ph - 1) as i32) as u32;
-                        local_peak = local_peak.max(sobel.get_pixel(px, py).0[0]);
-                    }
-                }
-                edge_grad_sum += f32::from(local_peak);
-                edge_samples += 1;
-            }
+        let [tl, tr, br, bl] = ordered;
+        let ct = Self::segment_directional_continuity(tl, tr, gy, edges, pw, ph, true);
+        let cb = Self::segment_directional_continuity(bl, br, gy, edges, pw, ph, true);
+        let cl = Self::segment_directional_continuity(tl, bl, gx, edges, pw, ph, false);
+        let cr = Self::segment_directional_continuity(tr, br, gx, edges, pw, ph, false);
+        let min_c = ct.min(cb).min(cl).min(cr);
+        let avg_c = (ct + cb + cl + cr) * 0.25;
+        if min_c < 0.35 || avg_c < 0.55 {
+            return None;
         }
-        let edge_score = if edge_samples > 0 {
-            edge_grad_sum / (edge_samples as f32)
-        } else {
-            0.0
-        };
 
-        let score = edge_score + contrast * 1.4 + area_ratio * 25.0;
+        let top_ang = (tr.1 - tl.1).atan2((tr.0 - tl.0).max(1.0));
+        let bot_ang = (br.1 - bl.1).atan2((br.0 - bl.0).max(1.0));
+        let left_ang = (bl.0 - tl.0).atan2((bl.1 - tl.1).max(1.0));
+        let right_ang = (br.0 - tr.0).atan2((br.1 - tr.1).max(1.0));
+        let para_err = (top_ang - bot_ang).abs() + (left_ang - right_ang).abs();
+
+        let mut in_rough_max = 0.0_f32;
+        let mut in_var_sum = 0.0_f32;
+        let mut in_sum = 0.0_f32;
+        let mut out_sum = 0.0_f32;
+        let mut in_luma = 0.0_f32;
+        let mut out_luma = 0.0_f32;
+        let mut cnt = 0u32;
+
+        for &(a, b, nx, ny) in &[
+            (tl, tr, 0.0_f32, 1.0_f32),
+            (bl, br, 0.0, -1.0),
+            (tl, bl, 1.0, 0.0),
+            (tr, br, -1.0, 0.0),
+        ] {
+            let mut s_in = 0.0_f32;
+            let mut s_vals: Vec<f32> = Vec::with_capacity(36);
+            for k in 2..14 {
+                let f = (k as f32) / 16.0;
+                for dist in [4.0_f32, 8.0, 12.0] {
+                    let ix = (a.0 + (b.0 - a.0) * f + nx * dist)
+                        .round()
+                        .clamp(1.0, (pw.saturating_sub(2)) as f32) as u32;
+                    let iy = (a.1 + (b.1 - a.1) * f + ny * dist)
+                        .round()
+                        .clamp(1.0, (ph.saturating_sub(2)) as f32) as u32;
+                    let ox = (a.0 + (b.0 - a.0) * f - nx * dist)
+                        .round()
+                        .clamp(1.0, (pw.saturating_sub(2)) as f32) as u32;
+                    let oy = (a.1 + (b.1 - a.1) * f - ny * dist)
+                        .round()
+                        .clamp(1.0, (ph.saturating_sub(2)) as f32) as u32;
+                    let gi = gx
+                        .get_pixel(ix, iy)
+                        .0[0]
+                        .abs()
+                        .max(gy.get_pixel(ix, iy).0[0].abs()) as f32;
+                    let go = gx
+                        .get_pixel(ox, oy)
+                        .0[0]
+                        .abs()
+                        .max(gy.get_pixel(ox, oy).0[0].abs()) as f32;
+                    let li = f32::from(proxy_luma.get_pixel(ix, iy).0[0]);
+                    let lo = f32::from(proxy_luma.get_pixel(ox, oy).0[0]);
+                    s_in += gi;
+                    s_vals.push(li);
+                    in_sum += gi;
+                    out_sum += go;
+                    in_luma += li;
+                    out_luma += lo;
+                    cnt += 1;
+                }
+            }
+            let len_f = s_vals.len().max(1) as f32;
+            in_rough_max = in_rough_max.max(s_in / len_f);
+            let mean = s_vals.iter().sum::<f32>() / len_f;
+            let std = (s_vals.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / len_f).sqrt();
+            in_var_sum += std;
+        }
+
+        let avg_in = in_sum / (cnt.max(1) as f32);
+        let avg_out = out_sum / (cnt.max(1) as f32);
+        let border_luma_diff = (in_luma - out_luma) / (cnt.max(1) as f32);
+
+        let score = avg_c * 170.0
+            + min_c * 100.0
+            + border_luma_diff.clamp(0.0, 55.0) * 2.2
+            + avg_out * 1.1
+            + area_ratio * 45.0
+            - avg_in * 7.0
+            - in_rough_max * 5.0
+            - in_var_sum * 1.5
+            - para_err * 220.0;
+
         Some(QuadCandidate {
             corners: ordered,
             score,
         })
     }
 
+    fn find_directional_side_candidates(
+        dir_grad: &ImageBuffer<Luma<i16>, Vec<i16>>,
+        canny_edges: &GrayImage,
+        pw: u32,
+        ph: u32,
+        is_horizontal: bool,
+        near_start_half: bool,
+    ) -> Vec<((f32, f32), (f32, f32))> {
+        let w = pw as usize;
+        let h = ph as usize;
+        struct ScoredSide {
+            pos: f32,
+            p0: (f32, f32),
+            p1: (f32, f32),
+            score: f32,
+        }
+        let mut best_by_pos: Vec<ScoredSide> = Vec::new();
+
+        let axis_len = if is_horizontal { ph } else { pw };
+        let cross_len = if is_horizontal { pw } else { ph };
+        let (p_lo, p_hi) = if near_start_half {
+            ((axis_len as f32 * 0.015) as i32, (axis_len as f32 * 0.44) as i32)
+        } else {
+            ((axis_len as f32 * 0.56) as i32, (axis_len as f32 * 0.985) as i32)
+        };
+
+        let c_lo = (cross_len as f32) * 0.14;
+        let c_hi = (cross_len as f32) * 0.86;
+        let c_mid = (c_lo + c_hi) * 0.5;
+        let zones = 12usize;
+
+        for base_pos in p_lo..=p_hi {
+            let mut best_for_pos = (((0.0_f32, 0.0_f32), (0.0_f32, 0.0_f32)), 0.0_f32);
+            for step_t in -8..=8 {
+                let slope = (step_t as f32 * 1.5).to_radians().tan();
+                let mut zone_hits = 0u32;
+                let mut grad_sum = 0.0_f32;
+                let mut sign_sum = 0i32;
+
+                for z in 0..zones {
+                    let mut z_best_abs = 0i32;
+                    let mut z_best_signed = 0i32;
+                    let mut z_canny = false;
+                    for sub in 0..3 {
+                        let t = (z * 3 + sub) as f32 / ((zones * 3 - 1) as f32);
+                        let u = c_lo + (c_hi - c_lo) * t;
+                        let v = (base_pos as f32) + (u - c_mid) * slope;
+                        let (cx, cy) = if is_horizontal {
+                            (u.round() as i32, v.round() as i32)
+                        } else {
+                            (v.round() as i32, u.round() as i32)
+                        };
+                        if cx < 1 || cx >= (w as i32) - 1 || cy < 1 || cy >= (h as i32) - 1 {
+                            continue;
+                        }
+                        for off in -2..=2 {
+                            let (sx, sy) = if is_horizontal {
+                                (cx as u32, (cy + off).clamp(0, (h as i32) - 1) as u32)
+                            } else {
+                                ((cx + off).clamp(0, (w as i32) - 1) as u32, cy as u32)
+                            };
+                            let g = i32::from(dir_grad.get_pixel(sx, sy).0[0]);
+                            if g.abs() > z_best_abs {
+                                z_best_abs = g.abs();
+                                z_best_signed = g;
+                            }
+                            if canny_edges.get_pixel(sx, sy).0[0] > 0 {
+                                z_canny = true;
+                            }
+                        }
+                    }
+                    if z_best_abs >= 12 || z_canny {
+                        zone_hits += 1;
+                    }
+                    if z_best_signed >= 0 {
+                        sign_sum += 1;
+                    } else {
+                        sign_sum -= 1;
+                    }
+                    grad_sum += (z_best_abs.min(120)) as f32;
+                }
+
+                if zone_hits < 6 {
+                    continue;
+                }
+                let edge_consistency = (sign_sum.abs() as f32) / (zones as f32);
+                let score = (zone_hits as f32) * 14.0
+                    + (grad_sum / (zones as f32)) * 1.1
+                    + edge_consistency * 20.0
+                    - (slope.abs() * 35.0);
+
+                if score > best_for_pos.1 {
+                    let end_cross = cross_len.saturating_sub(1) as f32;
+                    let p0 = if is_horizontal {
+                        (0.0, (base_pos as f32) + (0.0 - c_mid) * slope)
+                    } else {
+                        ((base_pos as f32) + (0.0 - c_mid) * slope, 0.0)
+                    };
+                    let p1 = if is_horizontal {
+                        (end_cross, (base_pos as f32) + (end_cross - c_mid) * slope)
+                    } else {
+                        ((base_pos as f32) + (end_cross - c_mid) * slope, end_cross)
+                    };
+                    best_for_pos = ((p0, p1), score);
+                }
+            }
+            if best_for_pos.1 > 0.0 {
+                best_by_pos.push(ScoredSide {
+                    pos: base_pos as f32,
+                    p0: best_for_pos.0 .0,
+                    p1: best_for_pos.0 .1,
+                    score: best_for_pos.1,
+                });
+            }
+        }
+
+        best_by_pos.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let mut picked = Vec::new();
+        let mut used_pos: Vec<f32> = Vec::new();
+        for cand in best_by_pos {
+            if used_pos.iter().all(|&up| (up - cand.pos).abs() >= 7.0) {
+                used_pos.push(cand.pos);
+                picked.push((cand.p0, cand.p1));
+                if picked.len() >= 14 {
+                    break;
+                }
+            }
+        }
+        picked
+    }
+
+    fn extract_quad_via_radon(
+        proxy_luma: &GrayImage,
+        gx: &ImageBuffer<Luma<i16>, Vec<i16>>,
+        gy: &ImageBuffer<Luma<i16>, Vec<i16>>,
+        edges: &GrayImage,
+    ) -> Option<QuadCandidate> {
+        let (pw, ph) = proxy_luma.dimensions();
+        let top = Self::find_directional_side_candidates(gy, edges, pw, ph, true, true);
+        let bot = Self::find_directional_side_candidates(gy, edges, pw, ph, true, false);
+        let left = Self::find_directional_side_candidates(gx, edges, pw, ph, false, true);
+        let right = Self::find_directional_side_candidates(gx, edges, pw, ph, false, false);
+
+        if top.is_empty() || bot.is_empty() || left.is_empty() || right.is_empty() {
+            return None;
+        }
+
+        let max_x = pw.saturating_sub(1) as f32;
+        let max_y = ph.saturating_sub(1) as f32;
+        let margin = 3.5_f32;
+        let clamp_pt = |p: (f32, f32)| -> Option<(f32, f32)> {
+            if p.0 < -margin || p.0 > max_x + margin || p.1 < -margin || p.1 > max_y + margin {
+                None
+            } else {
+                Some((p.0.clamp(0.0, max_x), p.1.clamp(0.0, max_y)))
+            }
+        };
+
+        let mut best: Option<QuadCandidate> = None;
+        for &t_seg in &top {
+            for &b_seg in &bot {
+                for &l_seg in &left {
+                    for &r_seg in &right {
+                        let Some(tl) = Self::intersect_lines(t_seg.0, t_seg.1, l_seg.0, l_seg.1)
+                            .and_then(clamp_pt)
+                        else {
+                            continue;
+                        };
+                        let Some(tr) = Self::intersect_lines(t_seg.0, t_seg.1, r_seg.0, r_seg.1)
+                            .and_then(clamp_pt)
+                        else {
+                            continue;
+                        };
+                        let Some(br) = Self::intersect_lines(b_seg.0, b_seg.1, r_seg.0, r_seg.1)
+                            .and_then(clamp_pt)
+                        else {
+                            continue;
+                        };
+                        let Some(bl) = Self::intersect_lines(b_seg.0, b_seg.1, l_seg.0, l_seg.1)
+                            .and_then(clamp_pt)
+                        else {
+                            continue;
+                        };
+
+                        if let Some(cand) = Self::score_quad_unified(
+                            [tl, tr, br, bl],
+                            proxy_luma,
+                            gx,
+                            gy,
+                            edges,
+                            pw,
+                            ph,
+                            true,
+                        ) {
+                            best = Some(match best {
+                                Some(prev) if prev.score >= cand.score => prev,
+                                _ => cand,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
     fn extract_quad_from_mask(
         mask: &mut GrayImage,
-        closed_luma: &GrayImage,
-        sobel: &image::ImageBuffer<Luma<u16>, Vec<u16>>,
+        proxy_luma: &GrayImage,
+        gx: &ImageBuffer<Luma<i16>, Vec<i16>>,
+        gy: &ImageBuffer<Luma<i16>, Vec<i16>>,
+        edges: &GrayImage,
     ) -> Option<QuadCandidate> {
         let (pw, ph) = mask.dimensions();
         for x in 0..pw {
@@ -779,7 +1162,8 @@ impl PureRustImageProcessor {
             let poly = Self::simplify_closed_convex_hull(&hull, eps.max(1.0));
             if (4..=10).contains(&poly.len())
                 && let Some(pts) = Self::fit_quad_from_convex_poly(&poly, pw, ph)
-                && let Some(cand) = Self::evaluate_quad_candidate(pts, closed_luma, sobel, pw, ph)
+                && let Some(cand) =
+                    Self::score_quad_unified(pts, proxy_luma, gx, gy, edges, pw, ph, false)
             {
                 best = Some(match best {
                     Some(prev) if prev.score >= cand.score => prev,
@@ -845,23 +1229,9 @@ impl PureRustImageProcessor {
         s1.extend(s2);
         s1
     }
-}
 
-impl ImageProcessor for PureRustImageProcessor {
-    fn load_validated_image(&self, path: &Path) -> AppResult<Vec<u8>> {
-        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-        if !SupportedImageFormat::is_supported_extension(ext) {
-            return Err(AppError::Validation(format!(
-                "Unsupported image extension: .{ext}"
-            )));
-        }
-        let raw = std::fs::read(path)?;
-        let decoded = image::load_from_memory(&raw)?;
-        Self::encode_png(&decoded)
-    }
-
-    fn detect_document_quad(&self, image_bytes: &[u8]) -> AppResult<QuadPoints> {
-        let img = image::load_from_memory(image_bytes)?;
+    /// Detects document corners directly from an in-memory `DynamicImage` (avoids redundant PNG decoding).
+    pub fn detect_quad_from_image(&self, img: &DynamicImage) -> AppResult<QuadPoints> {
         let (orig_w, orig_h) = img.dimensions();
         if orig_w < 32 || orig_h < 32 {
             return Ok(QuadPoints::default());
@@ -882,9 +1252,14 @@ impl ImageProcessor for PureRustImageProcessor {
             .resize_exact(pw, ph, FilterType::Triangle)
             .to_rgb8();
         let proxy_luma = DynamicImage::ImageRgb8(proxy_rgb.clone()).to_luma8();
+        let blurred = gaussian_blur_f32(&proxy_luma, 1.1);
+        let edges = canny(&blurred, 4.0, 14.0);
+        let gx = horizontal_sobel(&blurred);
+        let gy = vertical_sobel(&blurred);
+
         let closed_luma = Self::morph_close_gray(&proxy_luma, 2);
 
-        // Build paper whiteness map subtracting warm yellow/brown desk tones so wooden/mat backgrounds drop out.
+        // Paper whiteness map suppresses warm yellow/brown desk tones alongside dark backgrounds.
         let whiteness_raw: Vec<u8> = proxy_rgb
             .pixels()
             .map(|px| {
@@ -902,19 +1277,7 @@ impl ImageProcessor for PureRustImageProcessor {
         let whiteness_gray = ImageBuffer::from_raw(pw, ph, whiteness_raw)
             .unwrap_or_else(|| closed_luma.clone());
         let closed_whiteness = Self::morph_close_gray(&whiteness_gray, 2);
-        let sobel_white = sobel_gradient_map(&closed_whiteness, |p| p);
-        let sobel_luma = sobel_gradient_map(&closed_luma, |p| p);
 
-        // Combine sobel from whiteness & luma so true neutral-paper borders score highest.
-        let combined_sobel_raw: Vec<u16> = sobel_white
-            .as_raw()
-            .iter()
-            .zip(sobel_luma.as_raw().iter())
-            .map(|(&sw, &sl)| sw.saturating_add(sl / 2))
-            .collect();
-        let sobel = ImageBuffer::from_raw(pw, ph, combined_sobel_raw).unwrap_or(sobel_luma);
-
-        // Shadow-lifted gamma closed luma keeps shaded paper edges connected against dark desk frames.
         let shadow_lifted_raw: Vec<u8> = closed_luma
             .as_raw()
             .iter()
@@ -936,15 +1299,16 @@ impl ImageProcessor for PureRustImageProcessor {
             ImageBuffer::from_raw(pw, ph, raw).unwrap_or_else(|| GrayImage::new(pw, ph))
         };
 
+        let mut best_candidate = Self::extract_quad_via_radon(&proxy_luma, &gx, &gy, &edges);
+
         let mut masks = [
-            (build_mask(&closed_whiteness, t_white), &closed_whiteness),
-            (build_mask(&shadow_lifted, t_lifted), &closed_whiteness),
-            (build_mask(&closed_luma, t_luma), &closed_whiteness),
+            build_mask(&closed_whiteness, t_white),
+            build_mask(&shadow_lifted, t_lifted),
+            build_mask(&closed_luma, t_luma),
         ];
 
-        let mut best_candidate: Option<QuadCandidate> = None;
-        for (mask, score_surface) in &mut masks {
-            if let Some(cand) = Self::extract_quad_from_mask(mask, score_surface, &sobel) {
+        for mask in &mut masks {
+            if let Some(cand) = Self::extract_quad_from_mask(mask, &proxy_luma, &gx, &gy, &edges) {
                 best_candidate = Some(match best_candidate {
                     Some(prev) if prev.score >= cand.score => prev,
                     _ => cand,
@@ -1000,11 +1364,15 @@ impl ImageProcessor for PureRustImageProcessor {
         Ok(quad)
     }
 
-    fn perspective_warp_quad(&self, image_bytes: &[u8], quad: &QuadPoints) -> AppResult<Vec<u8>> {
+    /// Rectifies an in-memory `DynamicImage` using perspective `QuadPoints`.
+    pub fn warp_dynamic_image(
+        &self,
+        img: &DynamicImage,
+        quad: &QuadPoints,
+    ) -> AppResult<DynamicImage> {
         if Self::is_full_frame_quad(quad) {
-            return Ok(image_bytes.to_vec());
+            return Ok(img.clone());
         }
-        let img = image::load_from_memory(image_bytes)?;
         let rgb = img.to_rgb8();
         let (w, h) = rgb.dimensions();
         let max_x = w.saturating_sub(1) as f32;
@@ -1045,7 +1413,41 @@ impl ImageProcessor for PureRustImageProcessor {
             Rgb([255u8, 255u8, 255u8]),
             &mut warped,
         );
-        Self::encode_png(&DynamicImage::ImageRgb8(warped))
+        Ok(DynamicImage::ImageRgb8(warped))
+    }
+
+    /// Runs warp + rotation + scan filter completely in-memory with zero intermediate PNG encode/decode overhead.
+    pub fn enhance_dynamic_image_with_quad(
+        &self,
+        img: &DynamicImage,
+        rotation_deg: u16,
+        quad: &QuadPoints,
+        filter: FilterPreset,
+    ) -> AppResult<DynamicImage> {
+        let warped = self.warp_dynamic_image(img, quad)?;
+        let rotated = Self::apply_rotation(warped, rotation_deg);
+        Ok(Self::apply_filter(rotated, filter))
+    }
+}
+
+impl ImageProcessor for PureRustImageProcessor {
+    fn load_validated_image(&self, path: &Path) -> AppResult<Vec<u8>> {
+        let decoded = self.decode_validated_image(path)?;
+        Self::encode_png(&decoded)
+    }
+
+    fn detect_document_quad(&self, image_bytes: &[u8]) -> AppResult<QuadPoints> {
+        let img = image::load_from_memory(image_bytes)?;
+        self.detect_quad_from_image(&img)
+    }
+
+    fn perspective_warp_quad(&self, image_bytes: &[u8], quad: &QuadPoints) -> AppResult<Vec<u8>> {
+        if Self::is_full_frame_quad(quad) {
+            return Ok(image_bytes.to_vec());
+        }
+        let img = image::load_from_memory(image_bytes)?;
+        let warped = self.warp_dynamic_image(&img, quad)?;
+        Self::encode_png(&warped)
     }
 
     fn crop_rect(&self, image_bytes: &[u8], rect: &SelectionRect) -> AppResult<Vec<u8>> {
@@ -1075,11 +1477,9 @@ impl ImageProcessor for PureRustImageProcessor {
         quad: &QuadPoints,
         filter: FilterPreset,
     ) -> AppResult<Vec<u8>> {
-        let rectified_bytes = self.perspective_warp_quad(image_bytes, quad)?;
-        let img = image::load_from_memory(&rectified_bytes)?;
-        let rotated = Self::apply_rotation(img, rotation_deg);
-        let filtered = Self::apply_filter(rotated, filter);
-        Self::encode_png(&filtered)
+        let img = image::load_from_memory(image_bytes)?;
+        let enhanced = self.enhance_dynamic_image_with_quad(&img, rotation_deg, quad, filter)?;
+        Self::encode_png(&enhanced)
     }
 
     fn enhance_page(
@@ -1113,6 +1513,28 @@ impl ImageProcessor for PureRustImageProcessor {
 
     fn to_png_data_url(&self, png_bytes: &[u8]) -> String {
         format!("data:image/png;base64,{}", self.encode_base64(png_bytes))
+    }
+
+    fn to_preview_data_url(&self, image_bytes: &[u8], max_edge: u32) -> String {
+        if let Ok(img) = image::load_from_memory(image_bytes) {
+            let (w, h) = img.dimensions();
+            let scaled = if w.max(h) > max_edge {
+                img.resize(max_edge, max_edge, FilterType::Triangle)
+            } else {
+                img
+            };
+            let rgb = scaled.to_rgb8();
+            let (sw, sh) = rgb.dimensions();
+            let mut jpeg = Vec::new();
+            let mut enc = JpegEncoder::new_with_quality(&mut jpeg, 90);
+            if enc
+                .encode(rgb.as_raw(), sw, sh, ExtendedColorType::Rgb8)
+                .is_ok()
+            {
+                return format!("data:image/jpeg;base64,{}", self.encode_base64(&jpeg));
+            }
+        }
+        self.to_png_data_url(image_bytes)
     }
 }
 
@@ -1220,6 +1642,59 @@ mod tests {
 
         let jpg = proc.encode_jpeg(&cleaned, 85)?;
         assert!(jpg.len() > 100 && jpg.starts_with(&[0xFF, 0xD8, 0xFF]));
+        Ok(())
+    }
+
+    #[test]
+    fn handles_oversized_images_marble_desk_and_clear_format_diagnostics() -> AppResult<()> {
+        let proc = PureRustImageProcessor;
+
+        // 1. Oversized camera dimensions (>2600px) downscale crisply without hanging or erroring
+        let big = DynamicImage::ImageRgb8(RgbImage::from_pixel(3200, 4200, Rgb([245, 246, 248])));
+        let big_png = PureRustImageProcessor::encode_png(&big)?;
+        let decoded = PureRustImageProcessor::decode_validated_bytes(&big_png, "big_photo.jpg")?;
+        assert!(decoded.dimensions().0.max(decoded.dimensions().1) <= MAX_SCAN_LONG_EDGE);
+
+        // 2. Empty file & disguised HEIC container produce clear diagnostic validation errors
+        let empty_err = PureRustImageProcessor::decode_validated_bytes(&[], "empty.jpg")
+            .err()
+            .ok_or_else(|| AppError::Validation("Expected error for empty image".into()))?;
+        assert!(empty_err.to_string().contains("empty"));
+
+        let fake_heic = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00";
+        let heic_err = PureRustImageProcessor::decode_validated_bytes(fake_heic, "renamed.jpg")
+            .err()
+            .ok_or_else(|| AppError::Validation("Expected error for HEIC container".into()))?;
+        assert!(heic_err.to_string().contains("HEIC/HEIF"));
+
+        // 3. Bright patterned marble-like background with dark edge seam around white letter sheet
+        let (mw, mh) = (600u32, 800u32);
+        let mut marble = RgbImage::new(mw, mh);
+        for y in 0..mh {
+            for x in 0..mw {
+                let vein = (((x as f32 * 0.045 + (y as f32 * 0.03).sin() * 2.5).sin()) * 32.0) as i16;
+                let base = (165 + vein).clamp(110, 210) as u8;
+                marble.put_pixel(x, y, Rgb([base, base.saturating_sub(4), base.saturating_sub(6)]));
+            }
+        }
+        // Paper region [75..520, 120..735]
+        for y in 120..=735 {
+            for x in 75..=520 {
+                let is_border = y <= 122 || y >= 733 || x <= 77 || x >= 518;
+                if is_border {
+                    marble.put_pixel(x, y, Rgb([105, 108, 114]));
+                } else {
+                    marble.put_pixel(x, y, Rgb([218, 220, 224]));
+                }
+            }
+        }
+        let quad = proc.detect_quad_from_image(&DynamicImage::ImageRgb8(marble))?;
+        assert!(!PureRustImageProcessor::is_full_frame_quad(&quad));
+        assert!(quad.top_left.x > 0.08 && quad.top_left.x < 0.20);
+        assert!(quad.top_right.x > 0.80 && quad.top_right.x < 0.92);
+        assert!(quad.top_left.y > 0.10 && quad.top_left.y < 0.22);
+        assert!(quad.bottom_left.y > 0.85 && quad.bottom_left.y < 0.96);
+
         Ok(())
     }
 }

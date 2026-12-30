@@ -122,19 +122,26 @@ impl AppServices {
         self.storage.list_folders()
     }
 
-    /// Imports an image file from disk, persists document & page, and returns PNG bytes.
+    /// Imports an image file from disk with single-decode in-memory scan processing (zero redundant PNG loops).
     pub fn import_image_file(
         &self,
         path: &Path,
         folder_id: &str,
     ) -> AppResult<(Document, DocumentPage, Vec<u8>)> {
-        let png_bytes = self.processor.load_validated_image(path)?;
+        let decoded = self.processor.decode_validated_image(path)?;
         let title = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("Imported_Scan")
             .to_string();
-        self.import_png_bytes(&title, &png_bytes, folder_id, ClipType::LocalFile)
+        let orig_png = PureRustImageProcessor::encode_png(&decoded)?;
+        self.import_decoded_with_orig_bytes(
+            &title,
+            &decoded,
+            &orig_png,
+            folder_id,
+            ClipType::LocalFile,
+        )
     }
 
     /// Persists scan bytes as a new Document + Page + thumbnail on disk and in SQLite.
@@ -147,41 +154,71 @@ impl AppServices {
         folder_id: &str,
         clip_type: ClipType,
     ) -> AppResult<(Document, DocumentPage, Vec<u8>)> {
+        let decoded = image::load_from_memory(png_bytes)?;
+        self.import_decoded_with_orig_bytes(title, &decoded, png_bytes, folder_id, clip_type)
+    }
+
+    fn import_decoded_with_orig_bytes(
+        &self,
+        title: &str,
+        decoded: &image::DynamicImage,
+        orig_bytes: &[u8],
+        folder_id: &str,
+        clip_type: ClipType,
+    ) -> AppResult<(Document, DocumentPage, Vec<u8>)> {
         let now = Utc::now();
         let doc_id = uuid::Uuid::new_v4().to_string();
         let page_id = uuid::Uuid::new_v4().to_string();
 
-        let orig_path = self.data_dir.join("pages").join(format!("{page_id}_orig.png"));
-        std::fs::write(&orig_path, png_bytes)?;
-
-        let (crop_quad, filter_mode, processed_path, display_bytes) =
+        let (crop_quad, filter_mode, processed_bytes, display_bytes, thumb_source) =
             if clip_type == ClipType::LocalFile {
                 let detected = self
                     .processor
-                    .detect_document_quad(png_bytes)
+                    .detect_quad_from_image(decoded)
                     .unwrap_or_default();
                 let preset = FilterPreset::MagicColor;
-                let cleaned =
-                    self.processor
-                        .enhance_page_with_quad(png_bytes, 0, &detected, preset)?;
-                let proc_path = self.data_dir.join("pages").join(format!("{page_id}_proc.png"));
-                std::fs::write(&proc_path, &cleaned)?;
+                let cleaned_img = self.processor.enhance_dynamic_image_with_quad(
+                    decoded,
+                    0,
+                    &detected,
+                    preset,
+                )?;
+                let cleaned_bytes = PureRustImageProcessor::encode_png(&cleaned_img)?;
                 (
                     detected,
                     preset,
-                    Some(proc_path.to_string_lossy().into_owned()),
-                    cleaned,
+                    Some(cleaned_bytes.clone()),
+                    cleaned_bytes,
+                    Some(cleaned_img),
                 )
             } else {
                 (
                     QuadPoints::default(),
                     FilterPreset::Original,
                     None,
-                    png_bytes.to_vec(),
+                    orig_bytes.to_vec(),
+                    None,
                 )
             };
 
-        let thumb_bytes = self.processor.make_thumbnail_png(&display_bytes, 240)?;
+        let thumb_img = thumb_source
+            .as_ref()
+            .unwrap_or(decoded)
+            .thumbnail(240, 240);
+        let thumb_bytes = PureRustImageProcessor::encode_png(&thumb_img)?;
+
+        // Write files only after full in-memory enhancement completes so failed imports leave no orphan artifacts.
+        let orig_path = self.data_dir.join("pages").join(format!("{page_id}_orig.png"));
+        std::fs::write(&orig_path, orig_bytes)?;
+
+        let processed_path = if let Some(ref cleaned_bytes) = processed_bytes {
+            let proc_path = self.data_dir.join("pages").join(format!("{page_id}_proc.png"));
+            std::fs::write(&proc_path, cleaned_bytes)?;
+            Some(proc_path.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+
         let thumb_path = self.data_dir.join("thumbs").join(format!("{doc_id}.png"));
         std::fs::write(&thumb_path, thumb_bytes)?;
 

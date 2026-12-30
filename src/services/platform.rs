@@ -158,7 +158,7 @@ impl PlatformHost for DesktopHost {
             #[cfg(any(feature = "native-desktop", feature = "webview-desktop"))]
             {
                 let files = rfd::AsyncFileDialog::new()
-                    .add_filter("Images", &["jpg", "jpeg", "png", "bmp", "gif", "webp"])
+                    .add_filter("Images", &["jpg", "jpeg", "jfif", "png", "bmp", "gif", "webp"])
                     .pick_files()
                     .await;
                 Ok(files
