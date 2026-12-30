@@ -19,7 +19,7 @@ pub use ocr::{
 };
 pub use settings::{ApiEndpointMap, AppSettings};
 pub use shared::{
-    ApiEnvironment, ClipType, FolderOp, SortOrder, SupportedImageFormat, SystemMsgStatus,
-    TeamPermission, ToastKind, UserTier,
+    ApiEnvironment, ClipType, ExportFormat, FolderOp, SortOrder, SupportedImageFormat,
+    SystemMsgStatus, TeamPermission, ToastKind, UserTier,
 };
 pub use transfer::{DownloadItem, DownloadStatus, SavePathDraft};

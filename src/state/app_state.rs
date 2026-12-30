@@ -5,8 +5,8 @@ use chrono::Utc;
 use crate::models::document::ROOT_FOLDER_ID;
 use crate::models::{
     AppSettings, ClipType, Document, DocumentId, DocumentPage, DownloadItem, DownloadStatus,
-    FilterPreset, Folder, FolderId, LocaleId, LocaleStrings, OcrParagraphResponse, OcrQuotaStatus,
-    QuadPoints, SavePathDraft, SelectionRect, SortOrder, ToastKind,
+    ExportFormat, FilterPreset, Folder, FolderId, LocaleId, LocaleStrings, OcrParagraphResponse,
+    OcrQuotaStatus, QuadPoints, SavePathDraft, SelectionRect, SortOrder, ToastKind,
 };
 
 /// Top-level route corresponding to the CamScanner views mapped in `SPECIFICATION.md`.
@@ -70,6 +70,11 @@ pub struct ActiveOcrSession {
     pub clip_type: ClipType,
     pub image_base64: Option<String>,
     pub preview_data_url: Option<String>,
+    pub orig_preview_data_url: Option<String>,
+    pub orig_dimensions: (u32, u32),
+    pub crop_quad: QuadPoints,
+    pub crop_editing: bool,
+    pub active_corner_idx: Option<usize>,
     pub capture_source_png: Option<Vec<u8>>,
     pub capture_preview_url: Option<String>,
     pub is_loading: bool,
@@ -158,12 +163,29 @@ impl AppState {
         document_id: Option<String>,
         file_name: &str,
     ) {
+        self.open_save_path_modal_with_format(
+            origin_platform,
+            document_id,
+            file_name,
+            ExportFormat::PdfMatchPhoto,
+        );
+    }
+
+    /// Opens the Save Path modal pre-selected with an explicit `ExportFormat`.
+    pub fn open_save_path_modal_with_format(
+        &mut self,
+        origin_platform: &str,
+        document_id: Option<String>,
+        file_name: &str,
+        export_format: ExportFormat,
+    ) {
         self.dialog_locked = true;
         self.modal = ModalState::SavePath(SavePathDraft {
             origin_platform: origin_platform.to_string(),
             document_id,
-            file_name: file_name.to_string(),
+            file_name: export_format.with_matching_extension(file_name),
             selected_directory: self.settings.save_path.clone(),
+            export_format,
         });
     }
 

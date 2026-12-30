@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::models::{DownloadItem, DownloadStatus};
+use crate::models::{DownloadItem, DownloadStatus, ExportFormat};
 use crate::services::{AppServices, StorageRepository};
 use crate::state::{AppState, ModalState};
 use crate::ui::actions;
@@ -24,6 +24,13 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
         ModalState::None => rsx! {},
         ModalState::SavePath(draft) => {
             let file_name = draft.file_name.clone();
+            let export_format = draft.export_format;
+            let format_value = match export_format {
+                ExportFormat::PdfMatchPhoto => "pdf_match",
+                ExportFormat::PdfA4 => "pdf_a4",
+                ExportFormat::ImageJpg => "img_jpg",
+                ExportFormat::ImagePng => "img_png",
+            };
             let doc_id_opt = draft.document_id.clone();
             let dir_display = if draft.selected_directory.is_empty() {
                 snapshot.settings.save_path.clone()
@@ -40,7 +47,44 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                     div { class: "modal-save-path",
                         div { class: "save-row",
                             IconFolder {}
-                            span { class: "save-filename", "{file_name}" }
+                            input {
+                                class: "save-path-input",
+                                style: "max-width:none; font-weight:500; color:#212121;",
+                                r#type: "text",
+                                value: "{file_name}",
+                                oninput: move |ev| {
+                                    let val = ev.value();
+                                    let mut st = state.write();
+                                    if let ModalState::SavePath(ref mut d) = st.modal {
+                                        d.file_name = val;
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "save-row",
+                            span { class: "save-label", "Format" }
+                            select {
+                                class: "sort-select",
+                                style: "flex:1;",
+                                value: "{format_value}",
+                                onchange: move |ev| {
+                                    let fmt = match ev.value().as_str() {
+                                        "pdf_a4" => ExportFormat::PdfA4,
+                                        "img_jpg" => ExportFormat::ImageJpg,
+                                        "img_png" => ExportFormat::ImagePng,
+                                        _ => ExportFormat::PdfMatchPhoto,
+                                    };
+                                    let mut st = state.write();
+                                    if let ModalState::SavePath(ref mut d) = st.modal {
+                                        d.export_format = fmt;
+                                        d.file_name = fmt.with_matching_extension(&d.file_name);
+                                    }
+                                },
+                                option { value: "pdf_match", "{ExportFormat::PdfMatchPhoto.label()}" }
+                                option { value: "pdf_a4", "{ExportFormat::PdfA4.label()}" }
+                                option { value: "img_jpg", "{ExportFormat::ImageJpg.label()}" }
+                                option { value: "img_png", "{ExportFormat::ImagePng.label()}" }
+                            }
                         }
                         div { class: "save-row",
                             span { class: "save-label", "{strings.download_to}" }
@@ -94,12 +138,13 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                                         resolved
                                     };
                                     if let Some(ref doc_id) = doc_id_opt {
-                                        actions::run_pdf_export_job(
+                                        actions::run_export_job(
                                             svc_confirm.clone(),
                                             state,
                                             doc_id.clone(),
                                             PathBuf::from(chosen_dir),
                                             target_file.clone(),
+                                            export_format,
                                         );
                                     } else {
                                         let title = state.read().strings().notice.to_string();
@@ -107,7 +152,7 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                                         actions::show_error_toast(
                                             state,
                                             title,
-                                            "No active document selected for PDF export".into(),
+                                            "No active document selected for export".into(),
                                         );
                                     }
                                 },

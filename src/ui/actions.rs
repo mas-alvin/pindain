@@ -5,9 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dioxus::prelude::*;
+use image::GenericImageView;
 
 use crate::models::{
-    ClipType, DocumentPage, DownloadStatus, FilterPreset, SelectionRect, ToastKind,
+    ClipType, DocumentPage, DownloadStatus, ExportFormat, FilterPreset, QuadPoints, SelectionRect,
+    ToastKind,
 };
 use crate::services::image_pipeline::{ImageProcessor, PureRustImageProcessor};
 use crate::services::{AppServices, StorageRepository};
@@ -62,7 +64,7 @@ pub fn import_local_image_via_picker(services: Arc<AppServices>, state: Signal<A
     });
 }
 
-/// Validates and imports an image path, then populates ResultStudio and runs OCR.
+/// Validates and imports an image path, auto-detects paper borders, and opens ResultStudio.
 pub async fn import_path_and_run_ocr(
     services: Arc<AppServices>,
     state: Signal<AppState>,
@@ -88,7 +90,17 @@ pub async fn import_path_and_run_ocr(
         }
     };
 
-    finish_import_and_ocr(services, state, doc, page, png_bytes, ClipType::LocalFile, settings, sort_order).await;
+    finish_import_and_ocr(
+        services,
+        state,
+        doc,
+        page,
+        png_bytes,
+        ClipType::LocalFile,
+        settings,
+        sort_order,
+    )
+    .await;
 }
 
 /// Captures a desktop screenshot (or falls back cleanly to sample scan PNG) and opens `CaptureCanvas`.
@@ -200,6 +212,21 @@ pub fn confirm_capture_crop(
     });
 }
 
+fn load_original_preview_and_dims(
+    services: &AppServices,
+    page: &DocumentPage,
+    fallback_bytes: &[u8],
+) -> (Option<String>, (u32, u32)) {
+    let orig_bytes = services
+        .read_original_page_bytes(page)
+        .unwrap_or_else(|_| fallback_bytes.to_vec());
+    let dims = image::load_from_memory(&orig_bytes)
+        .map(|im| im.dimensions())
+        .unwrap_or((600, 800));
+    let url = services.processor.to_png_data_url(&orig_bytes);
+    (Some(url), dims)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn finish_import_and_ocr(
     services: Arc<AppServices>,
@@ -213,8 +240,12 @@ async fn finish_import_and_ocr(
 ) {
     let preview_url = services.processor.to_png_data_url(&png_bytes);
     let b64 = services.processor.encode_base64(&png_bytes);
+    let (orig_url, orig_dims) = load_original_preview_and_dims(&services, &page, &png_bytes);
     let doc_id = doc.id.clone();
     let page_id = page.id.clone();
+    let rot = page.rotation_deg;
+    let flt = page.filter_mode;
+    let quad = page.crop_quad;
 
     {
         let mut st = state.write();
@@ -228,8 +259,13 @@ async fn finish_import_and_ocr(
         st.ocr_session.clip_type = clip_type;
         st.ocr_session.image_base64 = Some(b64);
         st.ocr_session.preview_data_url = Some(preview_url);
-        st.ocr_session.rotation_deg = 0;
-        st.ocr_session.filter = FilterPreset::Original;
+        st.ocr_session.orig_preview_data_url = orig_url;
+        st.ocr_session.orig_dimensions = orig_dims;
+        st.ocr_session.crop_quad = quad;
+        st.ocr_session.crop_editing = false;
+        st.ocr_session.active_corner_idx = None;
+        st.ocr_session.rotation_deg = rot;
+        st.ocr_session.filter = flt;
         st.ocr_session.is_loading = true;
         st.ocr_session.editable_text.clear();
         st.navigate(AppRoute::ResultStudio);
@@ -274,6 +310,7 @@ pub fn open_document_in_studio(
     };
     let preview_url = services.processor.to_png_data_url(&png_bytes);
     let b64 = services.processor.encode_base64(&png_bytes);
+    let (orig_url, orig_dims) = load_original_preview_and_dims(&services, &first_page, &png_bytes);
 
     let mut st = state.write();
     st.selected_document_id = Some(doc_id.clone());
@@ -282,6 +319,11 @@ pub fn open_document_in_studio(
     st.ocr_session.page_id = Some(first_page.id);
     st.ocr_session.image_base64 = Some(b64);
     st.ocr_session.preview_data_url = Some(preview_url);
+    st.ocr_session.orig_preview_data_url = orig_url;
+    st.ocr_session.orig_dimensions = orig_dims;
+    st.ocr_session.crop_quad = first_page.crop_quad;
+    st.ocr_session.crop_editing = false;
+    st.ocr_session.active_corner_idx = None;
     st.ocr_session.rotation_deg = first_page.rotation_deg;
     st.ocr_session.filter = first_page.filter_mode;
     st.ocr_session.editable_text = first_page.ocr_text;
@@ -289,38 +331,60 @@ pub fn open_document_in_studio(
     st.navigate(AppRoute::ResultStudio);
 }
 
-/// Applies real rotation & image filter via `PureRustImageProcessor` and persists to disk/SQLite.
+/// Applies real rotation & image filter via `PureRustImageProcessor` (preserving active crop quad) and persists to disk/SQLite.
 pub fn apply_studio_transform(
     services: Arc<AppServices>,
-    mut state: Signal<AppState>,
+    state: Signal<AppState>,
     rotation_deg: u16,
     filter: FilterPreset,
 ) {
-    let mut page = {
+    let quad = state.read().ocr_session.crop_quad;
+    apply_studio_quad_crop(services, state, rotation_deg, quad, filter);
+}
+
+/// Applies an updated 4-corner `QuadPoints` crop, rotation, and scan filter to the active page.
+pub fn apply_studio_quad_crop(
+    services: Arc<AppServices>,
+    mut state: Signal<AppState>,
+    rotation_deg: u16,
+    crop_quad: QuadPoints,
+    filter: FilterPreset,
+) {
+    let (mut page, sort_order) = {
         let st = state.read();
+        let sort = st.settings.sort_order;
         match st.active_pages.first() {
-            Some(p) => p.clone(),
+            Some(p) => (p.clone(), sort),
             None => {
                 drop(st);
                 let mut st_w = state.write();
                 st_w.ocr_session.rotation_deg = rotation_deg % 360;
+                st_w.ocr_session.crop_quad = crop_quad;
                 st_w.ocr_session.filter = filter;
+                st_w.ocr_session.crop_editing = false;
+                st_w.ocr_session.active_corner_idx = None;
                 return;
             }
         }
     };
 
-    match services.apply_page_transform(&mut page, rotation_deg, filter) {
+    match services.apply_page_transform_with_quad(&mut page, rotation_deg, crop_quad, filter) {
         Ok(png_bytes) => {
             let url = services.processor.to_png_data_url(&png_bytes);
             let b64 = services.processor.encode_base64(&png_bytes);
             let mut st = state.write();
             st.ocr_session.rotation_deg = page.rotation_deg;
+            st.ocr_session.crop_quad = page.crop_quad;
             st.ocr_session.filter = page.filter_mode;
             st.ocr_session.preview_data_url = Some(url);
             st.ocr_session.image_base64 = Some(b64);
+            st.ocr_session.crop_editing = false;
+            st.ocr_session.active_corner_idx = None;
             if let Some(p) = st.active_pages.first_mut() {
                 *p = page;
+            }
+            if let Ok(reloaded) = services.reload_documents(sort_order) {
+                st.documents = reloaded;
             }
         }
         Err(err) => {
@@ -330,29 +394,48 @@ pub fn apply_studio_transform(
     }
 }
 
-/// Exports a persisted document to PDF inside `target_dir` and updates `DownloadProgress` state.
-pub fn run_pdf_export_job(
+/// Re-runs automatic paper corner detection on `_orig.png` inside Crop editing mode.
+pub fn auto_detect_studio_crop(services: Arc<AppServices>, mut state: Signal<AppState>) {
+    let page = {
+        let st = state.read();
+        st.active_pages.first().cloned()
+    };
+    let Some(page) = page else {
+        return;
+    };
+    if let Ok(orig_bytes) = services.read_original_page_bytes(&page)
+        && let Ok(quad) = services.processor.detect_document_quad(&orig_bytes)
+    {
+        state.write().ocr_session.crop_quad = quad;
+    }
+}
+
+/// Exports a persisted document in the chosen `ExportFormat` (`PdfMatchPhoto`, `PdfA4`, `ImageJpg`, `ImagePng`).
+pub fn run_export_job(
     services: Arc<AppServices>,
     mut state: Signal<AppState>,
     document_id: String,
     target_dir: PathBuf,
     file_name: String,
+    format: ExportFormat,
 ) {
     let down_id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(1))
         .unwrap_or(1);
 
+    let formatted_name = format.with_matching_extension(&file_name);
+
     {
         let mut st = state.write();
-        st.begin_download(down_id, file_name.clone(), 0);
+        st.begin_download(down_id, formatted_name.clone(), 0);
         if let Some(item) = st.downloads.iter_mut().find(|d| d.down_id == down_id) {
             item.status = DownloadStatus::Downloading;
         }
     }
 
     spawn(async move {
-        let res = services.export_document_pdf(&document_id, &target_dir, &file_name);
+        let res = services.export_document(&document_id, &target_dir, &formatted_name, format);
         let mut st = state.write();
         if let Some(item) = st.downloads.iter_mut().find(|d| d.down_id == down_id) {
             match res {
@@ -371,4 +454,22 @@ pub fn run_pdf_export_job(
             }
         }
     });
+}
+
+/// Convenience wrapper exporting photo-matched PDF inside `target_dir`.
+pub fn run_pdf_export_job(
+    services: Arc<AppServices>,
+    state: Signal<AppState>,
+    document_id: String,
+    target_dir: PathBuf,
+    file_name: String,
+) {
+    run_export_job(
+        services,
+        state,
+        document_id,
+        target_dir,
+        file_name,
+        ExportFormat::PdfMatchPhoto,
+    );
 }

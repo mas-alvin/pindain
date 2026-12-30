@@ -1,7 +1,8 @@
-//! Pure-Rust multi-page PDF exporter embedding real image XObjects via `lopdf`.
+//! Pure-Rust multi-page PDF exporter embedding JPEG `/DCTDecode` `/Image` XObjects via `lopdf`.
 
 use std::path::Path;
 
+use image::codecs::jpeg::JpegEncoder;
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Object, Stream};
 
@@ -10,14 +11,23 @@ use crate::models::{AppError, AppResult};
 const A4_WIDTH_PT: f64 = 595.0;
 const A4_HEIGHT_PT: f64 = 842.0;
 const PAGE_MARGIN_PT: f64 = 24.0;
+const DEFAULT_PDF_JPEG_QUALITY: u8 = 84;
 
 /// Contract for exporting scanned document pages into multi-page PDF documents.
 pub trait PdfExporter: Send + Sync {
-    /// Writes a multi-page PDF document from encoded page images and returns written byte count.
+    /// Writes a multi-page PDF matching each page's photo aspect ratio with `/DCTDecode` compression.
     fn export_images_to_pdf(&self, page_images: &[Vec<u8>], output_path: &Path) -> AppResult<u64>;
+
+    /// Writes a multi-page PDF choosing either photo-matched page geometry or standard A4 margins.
+    fn export_images_to_pdf_with_mode(
+        &self,
+        page_images: &[Vec<u8>],
+        output_path: &Path,
+        match_photo_size: bool,
+    ) -> AppResult<u64>;
 }
 
-/// `lopdf`-based PDF exporter embedding `/Image` XObjects centered cleanly on A4 pages.
+/// `lopdf`-based PDF exporter embedding `/Image` XObjects with `/DCTDecode` JPEG compression.
 #[derive(Debug, Default)]
 pub struct LopdfExporter;
 
@@ -35,10 +45,34 @@ impl LopdfExporter {
         let offset_y = (A4_HEIGHT_PT - draw_h) / 2.0;
         (draw_w, draw_h, offset_x, offset_y)
     }
+
+    /// Computes edge-to-edge PDF page dimensions matching the photo's exact aspect ratio.
+    fn match_photo_page(img_w: u32, img_h: u32) -> (f64, f64) {
+        let iw = f64::from(img_w.max(1));
+        let ih = f64::from(img_h.max(1));
+        if iw <= ih {
+            let page_w = A4_WIDTH_PT;
+            let page_h = page_w * (ih / iw);
+            (page_w, page_h)
+        } else {
+            let page_w = A4_HEIGHT_PT;
+            let page_h = page_w * (ih / iw);
+            (page_w, page_h)
+        }
+    }
 }
 
 impl PdfExporter for LopdfExporter {
     fn export_images_to_pdf(&self, page_images: &[Vec<u8>], output_path: &Path) -> AppResult<u64> {
+        self.export_images_to_pdf_with_mode(page_images, output_path, true)
+    }
+
+    fn export_images_to_pdf_with_mode(
+        &self,
+        page_images: &[Vec<u8>],
+        output_path: &Path,
+        match_photo_size: bool,
+    ) -> AppResult<u64> {
         if page_images.is_empty() {
             return Err(AppError::Validation(
                 "Cannot export PDF without at least one page".into(),
@@ -54,6 +88,10 @@ impl PdfExporter for LopdfExporter {
             let rgb = decoded.to_rgb8();
             let (img_w, img_h) = rgb.dimensions();
 
+            let mut jpeg_buf = Vec::new();
+            let mut enc = JpegEncoder::new_with_quality(&mut jpeg_buf, DEFAULT_PDF_JPEG_QUALITY);
+            enc.encode(rgb.as_raw(), img_w, img_h, image::ExtendedColorType::Rgb8)?;
+
             let mut img_dict = Dictionary::new();
             img_dict.set("Type", Object::Name(b"XObject".to_vec()));
             img_dict.set("Subtype", Object::Name(b"Image".to_vec()));
@@ -61,11 +99,19 @@ impl PdfExporter for LopdfExporter {
             img_dict.set("Height", Object::Integer(i64::from(img_h)));
             img_dict.set("ColorSpace", Object::Name(b"DeviceRGB".to_vec()));
             img_dict.set("BitsPerComponent", Object::Integer(8));
+            img_dict.set("Filter", Object::Name(b"DCTDecode".to_vec()));
 
-            let img_stream = Stream::new(img_dict, rgb.into_raw());
+            let img_stream = Stream::new(img_dict, jpeg_buf);
             let img_id = doc.add_object(img_stream);
 
-            let (draw_w, draw_h, offset_x, offset_y) = Self::fit_a4_rect(img_w, img_h);
+            let (media_w, media_h, draw_w, draw_h, offset_x, offset_y) = if match_photo_size {
+                let (pw, ph) = Self::match_photo_page(img_w, img_h);
+                (pw, ph, pw, ph, 0.0, 0.0)
+            } else {
+                let (dw, dh, ox, oy) = Self::fit_a4_rect(img_w, img_h);
+                (A4_WIDTH_PT, A4_HEIGHT_PT, dw, dh, ox, oy)
+            };
+
             let content = Content {
                 operations: vec![
                     Operation::new("q", vec![]),
@@ -102,8 +148,8 @@ impl PdfExporter for LopdfExporter {
                 vec![
                     Object::Integer(0),
                     Object::Integer(0),
-                    Object::Real(A4_WIDTH_PT),
-                    Object::Real(A4_HEIGHT_PT),
+                    Object::Real(media_w),
+                    Object::Real(media_h),
                 ],
             );
             page_dict.set("Resources", Object::Dictionary(resources));
@@ -152,7 +198,7 @@ mod tests {
         let temp_dir = std::env::temp_dir().join(format!("pindain_pdf_test_{}", uuid::Uuid::new_v4()));
         let pdf_path = temp_dir.join("export_test.pdf");
         let exporter = LopdfExporter;
-        let bytes_written = exporter.export_images_to_pdf(&[img1, img2], &pdf_path)?;
+        let bytes_written = exporter.export_images_to_pdf(&[img1.clone(), img2.clone()], &pdf_path)?;
         assert!(bytes_written > 0);
 
         let reloaded = lopdf::Document::load(&pdf_path)
@@ -171,6 +217,10 @@ mod tests {
             })
             .count();
         assert_eq!(image_xobjects, 2);
+
+        let a4_path = temp_dir.join("export_a4_test.pdf");
+        let a4_bytes = exporter.export_images_to_pdf_with_mode(&[img1, img2], &a4_path, false)?;
+        assert!(a4_bytes > 0);
 
         let _ = std::fs::remove_dir_all(temp_dir);
         Ok(())

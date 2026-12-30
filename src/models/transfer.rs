@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::shared::ExportFormat;
+
 /// Lifecycle state of an active export/download job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum DownloadStatus {
@@ -67,4 +69,6 @@ pub struct SavePathDraft {
     pub document_id: Option<String>,
     pub file_name: String,
     pub selected_directory: String,
+    #[serde(default)]
+    pub export_format: ExportFormat,
 }

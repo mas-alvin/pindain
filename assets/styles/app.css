@@ -714,6 +714,9 @@ textarea {
 }
 
 .result-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 100px;
   height: 36px;
   background: var(--color-brand-primary);
@@ -721,7 +724,30 @@ textarea {
   border: none;
   color: var(--color-bg-surface);
   font-size: 14px;
+  font-weight: 500;
   cursor: pointer;
+}
+
+.crop-stage-box {
+  position: relative;
+  user-select: none;
+  box-shadow: 0 0 16px 0 rgba(0, 0, 0, 0.16);
+  background: #1B2024;
+  cursor: crosshair;
+}
+
+.crop-corner-dot {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  margin-top: -8px;
+  border-radius: 50%;
+  background: var(--color-brand-primary);
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  z-index: 4;
 }
 
 .result-copy-btn:hover {

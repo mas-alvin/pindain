@@ -136,3 +136,56 @@ impl SupportedImageFormat {
         Self::from_extension(ext).is_some()
     }
 }
+
+/// Output format and sizing mode when saving or exporting scanned documents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum ExportFormat {
+    /// Multi-page PDF matching each scanned page's aspect ratio with lightweight JPEG compression.
+    #[default]
+    PdfMatchPhoto,
+    /// Standard A4 multi-page PDF (`595 x 842 pt`) with lightweight JPEG compression.
+    PdfA4,
+    /// Compressed JPEG scan preserving exact cropped paper pixel dimensions.
+    ImageJpg,
+    /// Lossless PNG scan preserving exact cropped paper pixel dimensions.
+    ImagePng,
+}
+
+impl ExportFormat {
+    /// Canonical lowercase file extension without dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::PdfMatchPhoto | Self::PdfA4 => "pdf",
+            Self::ImageJpg => "jpg",
+            Self::ImagePng => "png",
+        }
+    }
+
+    /// Human-readable option label for save dialogs.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PdfMatchPhoto => "PDF (Match Photo Size)",
+            Self::PdfA4 => "PDF (A4)",
+            Self::ImageJpg => "JPG Scan (Photo Size)",
+            Self::ImagePng => "PNG Scan (Lossless)",
+        }
+    }
+
+    /// Rewrites a draft filename suffix cleanly when switching export formats.
+    pub fn with_matching_extension(self, file_name: &str) -> String {
+        let trimmed = file_name.trim();
+        let stem = if trimmed.is_empty() {
+            "Pindain_Scan"
+        } else {
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.ends_with(".pdf") || lower.ends_with(".jpg") || lower.ends_with(".png") {
+                &trimmed[..trimmed.len() - 4]
+            } else if lower.ends_with(".jpeg") {
+                &trimmed[..trimmed.len() - 5]
+            } else {
+                trimmed
+            }
+        };
+        format!("{stem}.{}", self.extension())
+    }
+}

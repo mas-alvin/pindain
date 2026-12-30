@@ -3,11 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use image::GenericImageView;
+use image::{DynamicImage, GenericImageView, Rgb, RgbImage};
 use pindain_app::models::document::ROOT_FOLDER_ID;
 use pindain_app::models::{
     ApiEndpointMap, ApiEnvironment, AppError, AppResult, DocumentPage, DownloadItem,
-    DownloadStatus, FilterPreset, LocaleId, QuadPoints, SelectionRect, SortOrder,
+    DownloadStatus, ExportFormat, FilterPreset, LocaleId, QuadPoints, SelectionRect, SortOrder,
 };
 use pindain_app::services::platform::HostFuture;
 use pindain_app::services::{
@@ -335,6 +335,114 @@ async fn protocol_client_offline_and_environment_profiles() -> AppResult<()> {
     assert!(online.oapi.starts_with("https://open.camscanner.com"));
     let sandbox = ApiEndpointMap::for_environment(ApiEnvironment::Test);
     assert!(sandbox.oapi.starts_with("https://open-sandbox.camscanner.com"));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_crop_shadowed_notebook_import_and_format_matched_exports() -> AppResult<()> {
+    let temp = TempDirGuard::create("auto_scan_formats")?;
+    let data_dir = temp.path().join("app_data");
+    let export_dir = temp.path().join("exports");
+    std::fs::create_dir_all(&export_dir)?;
+
+    let host = Arc::new(MockPlatformHost::new(
+        data_dir.clone(),
+        export_dir.clone(),
+        LocaleId::IdId,
+    ));
+    let (services, _state) =
+        AppServices::bootstrap_with_host_and_dir(host, data_dir)?;
+
+    // Build a realistic shadowed notebook photo inside a dark desk border (700x520).
+    let (w, h) = (700u32, 520u32);
+    let mut photo = RgbImage::from_pixel(w, h, Rgb([12, 14, 18]));
+    for y in 42..478 {
+        let ty = (y - 42) as f32 / 436.0;
+        let x0 = (44.0 + (36.0 - 44.0) * ty).round() as u32;
+        let x1 = (648.0 + (660.0 - 648.0) * ty).round() as u32;
+        for x in x0..=x1 {
+            let dx = (x as f32 - 260.0) / 420.0;
+            let dy = (y as f32 - 240.0) / 280.0;
+            let shade = (200.0 - (dx * dx + dy * dy) * 90.0).clamp(72.0, 205.0);
+            photo.put_pixel(x, y, Rgb([(shade * 0.90) as u8, (shade * 0.95) as u8, shade as u8]));
+        }
+        if y > 70 && y % 28 == 0 {
+            for x in (x0 + 16)..x1.saturating_sub(16) {
+                let c = photo.get_pixel(x, y).0;
+                photo.put_pixel(x, y, Rgb([c[0] / 2, c[1] / 2, c[2] / 2]));
+            }
+        }
+        if y > 80 && y % 28 == 16 && y < 440 {
+            for x in (x0 + 60)..x1.saturating_sub(60) {
+                if (x / 8) % 3 != 0 {
+                    photo.put_pixel(x, y, Rgb([20, 24, 34]));
+                }
+            }
+        }
+    }
+    let photo_path = temp.path().join("tugas_kertas.jpg");
+    DynamicImage::ImageRgb8(photo).save(&photo_path)?;
+
+    let (doc, page, scan_bytes) = services.import_image_file(&photo_path, ROOT_FOLDER_ID)?;
+    assert_eq!(page.filter_mode, FilterPreset::MagicColor);
+    assert!(!PureRustImageProcessor::is_full_frame_quad(&page.crop_quad));
+
+    let scan_rgb = image::load_from_memory(&scan_bytes)?.to_rgb8();
+    let (sw, sh) = scan_rgb.dimensions();
+    assert!(sw < w && sh < h);
+    let white_ratio = scan_rgb
+        .pixels()
+        .filter(|p| p[0] >= 248 && p[1] >= 248 && p[2] >= 248)
+        .count()
+        * 100
+        / (usize::try_from(sw * sh).unwrap_or(1));
+    assert!(white_ratio >= 65);
+
+    // 1. Export photo-matched PDF (landscape paper aspect should produce landscape MediaBox)
+    let (pdf_match_path, pdf_match_len) = services.export_document(
+        &doc.id,
+        &export_dir,
+        "Tugas_Match",
+        ExportFormat::PdfMatchPhoto,
+    )?;
+    assert!(pdf_match_path.ends_with("Tugas_Match.pdf"));
+    assert!(pdf_match_len > 0);
+    let loaded_match = lopdf::Document::load(&pdf_match_path)
+        .map_err(|e| AppError::Pdf(format!("load matched pdf failed: {e}")))?;
+    let first_page_id = *loaded_match
+        .get_pages()
+        .values()
+        .next()
+        .ok_or_else(|| AppError::Pdf("Missing PDF page".into()))?;
+    let media_box = loaded_match
+        .get_dictionary(first_page_id)
+        .and_then(|d| d.get(b"MediaBox"))
+        .and_then(|o| o.as_array())
+        .map_err(|e| AppError::Pdf(format!("Missing MediaBox: {e}")))?;
+    let mb_w = media_box[2]
+        .as_float()
+        .map_err(|e| AppError::Pdf(format!("MediaBox w invalid: {e}")))?;
+    let mb_h = media_box[3]
+        .as_float()
+        .map_err(|e| AppError::Pdf(format!("MediaBox h invalid: {e}")))?;
+    assert!(mb_w > mb_h);
+
+    // 2. Export JPG scan preserving exact cropped paper pixel dimensions
+    let (jpg_path, jpg_len) =
+        services.export_document(&doc.id, &export_dir, "Tugas_Scan", ExportFormat::ImageJpg)?;
+    assert!(jpg_path.ends_with("Tugas_Scan.jpg"));
+    assert!(jpg_len > 0);
+    let jpg_dims = image::open(&jpg_path)?.dimensions();
+    assert_eq!(jpg_dims, (sw, sh));
+
+    // 3. Export PNG scan preserving exact cropped paper pixel dimensions
+    let (png_path, png_len) =
+        services.export_document(&doc.id, &export_dir, "Tugas_Scan", ExportFormat::ImagePng)?;
+    assert!(png_path.ends_with("Tugas_Scan.png"));
+    assert!(png_len > 0);
+    let png_dims = image::open(&png_path)?.dimensions();
+    assert_eq!(png_dims, (sw, sh));
 
     Ok(())
 }

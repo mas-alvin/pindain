@@ -8,8 +8,9 @@ use image::GenericImageView;
 
 use crate::models::document::ROOT_FOLDER_ID;
 use crate::models::{
-    AppError, AppResult, AppSettings, ClipType, Document, DocumentPage, FilterPreset, Folder,
-    OcrParagraphBlock, OcrParagraphResponse, OcrTextLine, QuadPoints, SelectionRect, SortOrder,
+    AppError, AppResult, AppSettings, ClipType, Document, DocumentPage, ExportFormat, FilterPreset,
+    Folder, OcrParagraphBlock, OcrParagraphResponse, OcrTextLine, QuadPoints, SelectionRect,
+    SortOrder,
 };
 use crate::services::api_client::{CamScannerProtocolClient, OcrService};
 use crate::services::image_pipeline::{ImageProcessor, PureRustImageProcessor};
@@ -136,13 +137,15 @@ impl AppServices {
         self.import_png_bytes(&title, &png_bytes, folder_id, ClipType::LocalFile)
     }
 
-    /// Persists PNG scan bytes as a new Document + Page + thumbnail on disk and in SQLite.
+    /// Persists scan bytes as a new Document + Page + thumbnail on disk and in SQLite.
+    /// Uploaded local paper photos automatically run 4-corner paper detection, perspective warp,
+    /// and `MagicColor` illumination cleanup while retaining `_orig.png` for non-destructive edits.
     pub fn import_png_bytes(
         &self,
         title: &str,
         png_bytes: &[u8],
         folder_id: &str,
-        _clip_type: ClipType,
+        clip_type: ClipType,
     ) -> AppResult<(Document, DocumentPage, Vec<u8>)> {
         let now = Utc::now();
         let doc_id = uuid::Uuid::new_v4().to_string();
@@ -151,7 +154,34 @@ impl AppServices {
         let orig_path = self.data_dir.join("pages").join(format!("{page_id}_orig.png"));
         std::fs::write(&orig_path, png_bytes)?;
 
-        let thumb_bytes = self.processor.make_thumbnail_png(png_bytes, 240)?;
+        let (crop_quad, filter_mode, processed_path, display_bytes) =
+            if clip_type == ClipType::LocalFile {
+                let detected = self
+                    .processor
+                    .detect_document_quad(png_bytes)
+                    .unwrap_or_default();
+                let preset = FilterPreset::MagicColor;
+                let cleaned =
+                    self.processor
+                        .enhance_page_with_quad(png_bytes, 0, &detected, preset)?;
+                let proc_path = self.data_dir.join("pages").join(format!("{page_id}_proc.png"));
+                std::fs::write(&proc_path, &cleaned)?;
+                (
+                    detected,
+                    preset,
+                    Some(proc_path.to_string_lossy().into_owned()),
+                    cleaned,
+                )
+            } else {
+                (
+                    QuadPoints::default(),
+                    FilterPreset::Original,
+                    None,
+                    png_bytes.to_vec(),
+                )
+            };
+
+        let thumb_bytes = self.processor.make_thumbnail_png(&display_bytes, 240)?;
         let thumb_path = self.data_dir.join("thumbs").join(format!("{doc_id}.png"));
         std::fs::write(&thumb_path, thumb_bytes)?;
 
@@ -178,15 +208,15 @@ impl AppServices {
             document_id: doc_id,
             order_index: 0,
             source_path: orig_path.to_string_lossy().into_owned(),
-            processed_path: None,
-            filter_mode: FilterPreset::Original,
+            processed_path,
+            filter_mode,
             rotation_deg: 0,
-            crop_quad: QuadPoints::default(),
+            crop_quad,
             ocr_text: String::new(),
         };
         self.storage.upsert_page(&page)?;
 
-        Ok((doc, page, png_bytes.to_vec()))
+        Ok((doc, page, display_bytes))
     }
 
     /// Crops PNG bytes using `SelectionRect` and persists a new scanned document.
@@ -213,24 +243,54 @@ impl AppServices {
         Ok(std::fs::read(&page.source_path)?)
     }
 
-    /// Re-processes a page from its original image using `rotation_deg` + `filter`, saving output to disk & SQLite.
+    /// Loads the untouched original uploaded photo bytes for crop quad adjustment.
+    pub fn read_original_page_bytes(&self, page: &DocumentPage) -> AppResult<Vec<u8>> {
+        Ok(std::fs::read(&page.source_path)?)
+    }
+
+    /// Re-processes a page from its original image using existing `crop_quad`, `rotation_deg`, and `filter`.
     pub fn apply_page_transform(
         &self,
         page: &mut DocumentPage,
         rotation_deg: u16,
         filter: FilterPreset,
     ) -> AppResult<Vec<u8>> {
+        let quad = page.crop_quad;
+        self.apply_page_transform_with_quad(page, rotation_deg, quad, filter)
+    }
+
+    /// Re-processes a page from `_orig.png` using explicit 4-corner `crop_quad`, `rotation_deg`, and `filter`.
+    pub fn apply_page_transform_with_quad(
+        &self,
+        page: &mut DocumentPage,
+        rotation_deg: u16,
+        crop_quad: QuadPoints,
+        filter: FilterPreset,
+    ) -> AppResult<Vec<u8>> {
         let orig_bytes = std::fs::read(&page.source_path)?;
-        let transformed = self.processor.enhance_page(&orig_bytes, rotation_deg, filter)?;
+        let transformed =
+            self.processor
+                .enhance_page_with_quad(&orig_bytes, rotation_deg, &crop_quad, filter)?;
         let proc_path = self
             .data_dir
             .join("pages")
             .join(format!("{}_proc.png", page.id));
         std::fs::write(&proc_path, &transformed)?;
         page.rotation_deg = rotation_deg % 360;
+        page.crop_quad = crop_quad;
         page.filter_mode = filter;
         page.processed_path = Some(proc_path.to_string_lossy().into_owned());
         self.storage.upsert_page(page)?;
+
+        if page.order_index == 0
+            && let Ok(thumb) = self.processor.make_thumbnail_png(&transformed, 240)
+        {
+            let thumb_path = self
+                .data_dir
+                .join("thumbs")
+                .join(format!("{}.png", page.document_id));
+            let _ = std::fs::write(thumb_path, thumb);
+        }
         Ok(transformed)
     }
 
@@ -307,12 +367,13 @@ impl AppServices {
         }
     }
 
-    /// Exports all pages of `document_id` into a real PDF file on disk and logs the export job.
-    pub fn export_document_pdf(
+    /// Exports all pages of `document_id` into PDF (photo-matched or A4) or lightweight JPG/PNG scan files.
+    pub fn export_document(
         &self,
         document_id: &str,
         target_dir: &Path,
         file_name: &str,
+        format: ExportFormat,
     ) -> AppResult<(PathBuf, u64)> {
         let pages = self.storage.list_pages(document_id)?;
         if pages.is_empty() {
@@ -324,16 +385,65 @@ impl AppServices {
         for page in &pages {
             page_images.push(self.read_page_bytes(page)?);
         }
-        let clean_name = if file_name.trim().is_empty() {
-            "Pindain_Export.pdf".to_string()
-        } else if file_name.to_ascii_lowercase().ends_with(".pdf") {
-            file_name.to_string()
-        } else {
-            format!("{file_name}.pdf")
-        };
-        let out_path = target_dir.join(clean_name);
-        let bytes = self.exporter.export_images_to_pdf(&page_images, &out_path)?;
-        Ok((out_path, bytes))
+
+        std::fs::create_dir_all(target_dir)?;
+        let normalized_name = format.with_matching_extension(file_name);
+        let out_path = target_dir.join(&normalized_name);
+
+        match format {
+            ExportFormat::PdfMatchPhoto => {
+                let bytes = self
+                    .exporter
+                    .export_images_to_pdf_with_mode(&page_images, &out_path, true)?;
+                Ok((out_path, bytes))
+            }
+            ExportFormat::PdfA4 => {
+                let bytes = self
+                    .exporter
+                    .export_images_to_pdf_with_mode(&page_images, &out_path, false)?;
+                Ok((out_path, bytes))
+            }
+            ExportFormat::ImageJpg | ExportFormat::ImagePng => {
+                let total_written = if page_images.len() == 1 {
+                    let payload = if format == ExportFormat::ImageJpg {
+                        self.processor.encode_jpeg(&page_images[0], 86)?
+                    } else {
+                        page_images[0].clone()
+                    };
+                    std::fs::write(&out_path, &payload)?;
+                    u64::try_from(payload.len()).unwrap_or(0)
+                } else {
+                    let stem = out_path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Pindain_Scan");
+                    let ext = format.extension();
+                    let mut total = 0u64;
+                    for (idx, img_bytes) in page_images.iter().enumerate() {
+                        let page_file = target_dir.join(format!("{stem}_p{}.{ext}", idx + 1));
+                        let payload = if format == ExportFormat::ImageJpg {
+                            self.processor.encode_jpeg(img_bytes, 86)?
+                        } else {
+                            img_bytes.clone()
+                        };
+                        std::fs::write(&page_file, &payload)?;
+                        total = total.saturating_add(u64::try_from(payload.len()).unwrap_or(0));
+                    }
+                    total
+                };
+                Ok((out_path, total_written))
+            }
+        }
+    }
+
+    /// Exports all pages of `document_id` into a photo-matched PDF on disk.
+    pub fn export_document_pdf(
+        &self,
+        document_id: &str,
+        target_dir: &Path,
+        file_name: &str,
+    ) -> AppResult<(PathBuf, u64)> {
+        self.export_document(document_id, target_dir, file_name, ExportFormat::PdfMatchPhoto)
     }
 
     /// Reloads documents from SQLite respecting the current sort order.
