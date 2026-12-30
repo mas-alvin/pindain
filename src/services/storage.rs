@@ -245,7 +245,12 @@ impl StorageRepository for SqliteStorage {
         }
         let conn = self.lock_conn()?;
         conn.execute(
-            "INSERT OR REPLACE INTO folders (id, parent_id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO folders (id, parent_id, name, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(id) DO UPDATE SET \
+             parent_id = excluded.parent_id, \
+             name = excluded.name, \
+             updated_at = excluded.updated_at",
             params![
                 folder.id,
                 folder.parent_id,
@@ -353,8 +358,15 @@ impl StorageRepository for SqliteStorage {
         let conn = self.lock_conn()?;
         let tags_json = serde_json::to_string(&doc.tags)?;
         conn.execute(
-            "INSERT OR REPLACE INTO documents (id, folder_id, title, tags_json, page_count, thumbnail_path, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO documents (id, folder_id, title, tags_json, page_count, thumbnail_path, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             ON CONFLICT(id) DO UPDATE SET \
+             folder_id = excluded.folder_id, \
+             title = excluded.title, \
+             tags_json = excluded.tags_json, \
+             page_count = excluded.page_count, \
+             thumbnail_path = excluded.thumbnail_path, \
+             updated_at = excluded.updated_at",
             params![
                 doc.id,
                 doc.folder_id,
