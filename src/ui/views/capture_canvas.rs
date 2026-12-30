@@ -1,17 +1,24 @@
-//! Screen Capture & Region Selection Canvas matching `clip.html` + `draw.js`.
+//! Screen Capture & Region Selection Canvas matching `clip.html` + `draw.js` wired to live cropping.
+
+use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::models::ClipType;
+use crate::services::image_pipeline::PureRustImageProcessor;
+use crate::services::AppServices;
 use crate::state::{AppRoute, AppState};
+use crate::ui::actions;
 use crate::ui::icons::{IconCheck, IconCloseRed};
 
 /// Interactive region crop canvas with `#19BCAA` 2px selection border and `#F5F5F5` toolbar.
 #[component]
 pub fn CaptureCanvasView(mut state: Signal<AppState>) -> Element {
+    let services = use_context::<Arc<AppServices>>();
     let snapshot = state.read().clone();
     let sel = snapshot.ocr_session.selection.clone();
     let has_valid_rect = sel.is_valid_selection();
+    let capture_url = snapshot.ocr_session.capture_preview_url.clone();
+    let capture_bytes = snapshot.ocr_session.capture_source_png.clone();
 
     let rect_style = format!(
         "left: {:.0}px; top: {:.0}px; width: {:.0}px; height: {:.0}px;",
@@ -53,12 +60,14 @@ pub fn CaptureCanvasView(mut state: Signal<AppState>) -> Element {
                 state.write().ocr_session.selection.drawing = false;
             },
 
-            // Sample desktop background content behind scrim
-            div { class: "capture-bg-mock",
-                h3 { style: "color:#212121; font-size:18px;", "Capture Region Preview (Drag anywhere to select > 3x3 px)" }
-                div { style: "padding:18px; background:#FFFFFF; border:1px solid #CCCCCC; border-radius:4px; max-width:540px;",
-                    p { style: "font-size:14px; color:#212121; margin-bottom:8px;", "Receipt #INV-2026-884" }
-                    p { style: "font-size:13px; color:#5A5A5A;", "Date: 2026-12-30 | Amount: $149.00 | Status: Verified" }
+            if let Some(ref bg_url) = capture_url {
+                img {
+                    src: "{bg_url}",
+                    style: "position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none;"
+                }
+            } else {
+                div { class: "capture-bg-mock",
+                    h3 { style: "color:#212121; font-size:18px;", "Capture Region (Drag anywhere > 3x3 px to crop)" }
                 }
             }
 
@@ -84,14 +93,17 @@ pub fn CaptureCanvasView(mut state: Signal<AppState>) -> Element {
                         title: "Confirm Selection",
                         onclick: move |ev| {
                             ev.stop_propagation();
-                            let mut st = state.write();
-                            st.ocr_session.clip_type = ClipType::Screenshot;
-                            let w = st.ocr_session.selection.width.round() as u32;
-                            let h = st.ocr_session.selection.height.round() as u32;
-                            st.ocr_session.editable_text = format!(
-                                "Captured region ({w}x{h} px)\nReceipt #INV-2026-884\nDate: 2026-12-30 | Amount: $149.00"
+                            let rect = state.read().ocr_session.selection.clone();
+                            let source = capture_bytes.clone().unwrap_or_else(|| {
+                                PureRustImageProcessor::generate_sample_scan_png(780, 440)
+                                    .unwrap_or_default()
+                            });
+                            actions::confirm_capture_crop(
+                                services.clone(),
+                                state,
+                                source,
+                                rect,
                             );
-                            st.navigate(AppRoute::ResultStudio);
                         },
                         IconCheck {}
                     }

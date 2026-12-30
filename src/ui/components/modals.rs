@@ -1,9 +1,14 @@
-//! Modal dialogs: SavePath (`528x300`), DownloadProgress (`558x228`), PermissionGuide, and QuotaGate.
+//! Modal dialogs wired to live OS pickers, SQLite settings, PDF exporter, and file manager.
+
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use dioxus::prelude::*;
 
 use crate::models::{DownloadItem, DownloadStatus};
+use crate::services::{AppServices, StorageRepository};
 use crate::state::{AppState, ModalState};
+use crate::ui::actions;
 use crate::ui::icons::{
     IconFolder, IconSuccessBadge, IconWarningBadge, PermissionGuideIllustration,
 };
@@ -11,6 +16,7 @@ use crate::ui::icons::{
 /// Renders the active modal overlay when `AppState::modal` is not `ModalState::None`.
 #[component]
 pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
+    let services = use_context::<Arc<AppServices>>();
     let snapshot = state.read().clone();
     let strings = snapshot.strings();
 
@@ -18,12 +24,16 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
         ModalState::None => rsx! {},
         ModalState::SavePath(draft) => {
             let file_name = draft.file_name.clone();
+            let doc_id_opt = draft.document_id.clone();
             let dir_display = if draft.selected_directory.is_empty() {
-                "~/Downloads".to_string()
+                snapshot.settings.save_path.clone()
             } else {
                 draft.selected_directory.clone()
             };
             let target_file = file_name.clone();
+            let target_dir_str = dir_display.clone();
+            let svc_browse = services.clone();
+            let svc_confirm = services.clone();
 
             rsx! {
                 div { class: "modal-backdrop",
@@ -49,10 +59,16 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                             button {
                                 class: "save-browse-btn",
                                 onclick: move |_| {
-                                    let mut st = state.write();
-                                    if let ModalState::SavePath(ref mut d) = st.modal {
-                                        d.selected_directory = "/home/user/Documents/PindainExports".to_string();
-                                    }
+                                    let svc = svc_browse.clone();
+                                    spawn(async move {
+                                        if let Ok(Some(chosen)) = svc.host.pick_export_directory().await {
+                                            let path_str = chosen.to_string_lossy().into_owned();
+                                            let mut st = state.write();
+                                            if let ModalState::SavePath(ref mut d) = st.modal {
+                                                d.selected_directory = path_str;
+                                            }
+                                        }
+                                    });
                                 },
                                 "{strings.download_browse}"
                             }
@@ -66,15 +82,33 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                             button {
                                 class: "btn-blue",
                                 onclick: move |_| {
-                                    let mut st = state.write();
-                                    if let ModalState::SavePath(ref d) = st.modal {
-                                        st.settings.save_path = d.selected_directory.clone();
-                                    }
-                                    st.begin_download(1001, target_file.clone(), 1_420_000);
-                                    if let Some(item) = st.downloads.last_mut() {
-                                        item.status = DownloadStatus::Downloading;
-                                        item.offset_bytes = 640_000;
-                                        item.speed_bytes_per_sec = 420_000;
+                                    let chosen_dir = {
+                                        let mut st = state.write();
+                                        let resolved = if target_dir_str.trim().is_empty() {
+                                            st.settings.save_path.clone()
+                                        } else {
+                                            target_dir_str.clone()
+                                        };
+                                        st.settings.save_path = resolved.clone();
+                                        let _ = svc_confirm.storage.save_settings(&st.settings);
+                                        resolved
+                                    };
+                                    if let Some(ref doc_id) = doc_id_opt {
+                                        actions::run_pdf_export_job(
+                                            svc_confirm.clone(),
+                                            state,
+                                            doc_id.clone(),
+                                            PathBuf::from(chosen_dir),
+                                            target_file.clone(),
+                                        );
+                                    } else {
+                                        let title = state.read().strings().notice.to_string();
+                                        state.write().close_modal();
+                                        actions::show_error_toast(
+                                            state,
+                                            title,
+                                            "No active document selected for PDF export".into(),
+                                        );
                                     }
                                 },
                                 "{strings.dialog_confirm}"
@@ -115,6 +149,9 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                 .map(|p| format!("{p:.1}%"))
                 .unwrap_or_else(|| "30%".to_string());
             let is_indeterminate = item.total_bytes == 0;
+            let target_path = item.target_path.clone();
+            let err_msg = item.error_message.clone().unwrap_or_default();
+            let svc_reveal = services.clone();
 
             rsx! {
                 div { class: "modal-backdrop",
@@ -141,39 +178,24 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                                         }
                                     }
                                     p { class: "dl-speed", "{speed_line}" }
-                                    div { style: "display:flex; gap:8px; margin-top:8px;",
-                                        button {
-                                            class: "btn-primary",
-                                            onclick: move |_| {
-                                                let mut st = state.write();
-                                                if let Some(d) = st.downloads.iter_mut().find(|x| x.down_id == down_id) {
-                                                    d.status = DownloadStatus::Done;
-                                                    d.offset_bytes = d.total_bytes;
-                                                }
-                                            },
-                                            "{strings.download_complete}"
-                                        }
-                                        button {
-                                            class: "btn-neutral",
-                                            onclick: move |_| {
-                                                let mut st = state.write();
-                                                if let Some(d) = st.downloads.iter_mut().find(|x| x.down_id == down_id) {
-                                                    d.status = DownloadStatus::Failed;
-                                                }
-                                            },
-                                            "{strings.download_failed}"
-                                        }
-                                    }
                                 }
                             },
                             DownloadStatus::Done => rsx! {
                                 div { class: "progress-center",
                                     IconSuccessBadge {}
                                     p { class: "dl-status", "{strings.download_complete}" }
+                                    if let Some(ref tp) = target_path {
+                                        p { style: "font-size:12px; color:#5A5A5A; word-break:break-all;", "{tp}" }
+                                    }
                                     div { style: "display:flex; gap:10px;",
                                         button {
                                             class: "dl-open-folder",
-                                            onclick: move |_| state.write().close_modal(),
+                                            onclick: move |_| {
+                                                if let Some(ref tp) = target_path {
+                                                    let _ = svc_reveal.host.reveal_in_file_manager(&PathBuf::from(tp));
+                                                }
+                                                state.write().close_modal();
+                                            },
                                             "{strings.open_directory}"
                                         }
                                         button {
@@ -189,6 +211,9 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                                 div { class: "progress-center",
                                     IconWarningBadge {}
                                     p { class: "dl-status", "{strings.download_failed}" }
+                                    if !err_msg.is_empty() {
+                                        p { style: "font-size:12px; color:#FF6F6F;", "{err_msg}" }
+                                    }
                                     button {
                                         class: "btn-neutral",
                                         onclick: move |_| state.write().close_modal(),
@@ -215,16 +240,24 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
             }
         },
         ModalState::QuotaGate { is_logged_in } => {
-            let msg = if *is_logged_in {
+            let logged = *is_logged_in;
+            let msg = if logged {
                 strings.ocr_time_runout
             } else {
                 strings.ocr_time_unsigned
             };
-            let cta = if *is_logged_in {
+            let cta = if logged {
                 strings.dialog_to_upgrade
             } else {
                 strings.dialog_to_login
             };
+            let base = snapshot
+                .settings
+                .endpoints
+                .workspace_url
+                .trim_end_matches("/file/recent")
+                .to_string();
+            let svc_ext = services.clone();
             rsx! {
                 div { class: "modal-backdrop",
                     div { class: "modal-save-path",
@@ -238,7 +271,15 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                             }
                             button {
                                 class: "btn-primary",
-                                onclick: move |_| state.write().close_modal(),
+                                onclick: move |_| {
+                                    let target = if logged {
+                                        format!("{base}/premium/index")
+                                    } else {
+                                        format!("{base}/user/login")
+                                    };
+                                    let _ = svc_ext.host.open_external_url(&target);
+                                    state.write().close_modal();
+                                },
                                 "{cta}"
                             }
                         }

@@ -1,14 +1,18 @@
-//! Home Quick-OCR Launcher matching `src/components/home/index.html`.
+//! Home Quick-OCR Launcher matching `src/components/home/index.html` wired to live pickers & drag-drop.
+
+use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::models::{ClipType, FilterPreset, ToastKind};
-use crate::state::{AppRoute, AppState, ToastBanner};
+use crate::services::AppServices;
+use crate::state::AppState;
+use crate::ui::actions;
 use crate::ui::icons::HeroScannerIllustration;
 
-/// Home Quick-OCR view with illustration, 2 primary buttons, and drag-and-drop overlay.
+/// Home Quick-OCR view with illustration, 2 primary buttons, and live drag-and-drop overlay.
 #[component]
 pub fn HomeLauncherView(mut state: Signal<AppState>) -> Element {
+    let services = use_context::<Arc<AppServices>>();
     let snapshot = state.read();
     let strings = snapshot.strings();
     let drag_active = snapshot.drag_over_active;
@@ -19,8 +23,33 @@ pub fn HomeLauncherView(mut state: Signal<AppState>) -> Element {
         "Ctrl+1"
     };
 
+    let svc_clip = services.clone();
+    let svc_upload = services.clone();
+    let svc_drop = services.clone();
+
     rsx! {
-        div { class: "home-stage",
+        div {
+            class: "home-stage",
+            ondragover: move |ev| {
+                ev.prevent_default();
+                state.write().drag_over_active = true;
+            },
+            ondragleave: move |_| {
+                state.write().drag_over_active = false;
+            },
+            ondrop: move |ev| {
+                ev.prevent_default();
+                state.write().drag_over_active = false;
+                let files = ev.data_transfer().files();
+                if let Some(first) = files.into_iter().next() {
+                    let path = first.path();
+                    let svc = svc_drop.clone();
+                    spawn(async move {
+                        actions::import_path_and_run_ocr(svc, state, path).await;
+                    });
+                }
+            },
+
             div { class: if drag_active { "home-main dimmed" } else { "home-main" },
                 div { class: "home-hero-box",
                     HeroScannerIllustration {}
@@ -30,9 +59,7 @@ pub fn HomeLauncherView(mut state: Signal<AppState>) -> Element {
                     button {
                         class: "home-btn home-btn-clip",
                         onclick: move |_| {
-                            let mut st = state.write();
-                            st.ocr_session.clip_type = ClipType::Screenshot;
-                            st.navigate(AppRoute::CaptureCanvas);
+                            actions::start_capture_session(svc_clip.clone(), state);
                         },
                         span { class: "home-btn-line1", "{strings.ocr_screenshot}" }
                         span { class: "home-btn-line2", "{shortcut_label}" }
@@ -40,36 +67,9 @@ pub fn HomeLauncherView(mut state: Signal<AppState>) -> Element {
                     button {
                         class: "home-btn home-btn-upload",
                         onclick: move |_| {
-                            let mut st = state.write();
-                            st.ocr_session.clip_type = ClipType::LocalFile;
-                            st.ocr_session.filter = FilterPreset::AutoEnhance;
-                            st.ocr_session.editable_text = "Sample imported local image OCR text.\nParagraph 1: Invoice Total $128.00\nParagraph 2: Clean-room Rust pipeline ready.".to_string();
-                            st.navigate(AppRoute::ResultStudio);
+                            actions::import_local_image_via_picker(svc_upload.clone(), state);
                         },
                         "{strings.ocr_local_image}"
-                    }
-                }
-                div { style: "margin-top:20px; display:flex; justify-content:center; gap:10px;",
-                    button {
-                        class: "btn-neutral",
-                        onclick: move |_| {
-                            let mut st = state.write();
-                            st.drag_over_active = !st.drag_over_active;
-                        },
-                        "Toggle Drag-Drop Overlay"
-                    }
-                    button {
-                        class: "btn-neutral",
-                        onclick: move |_| {
-                            let mut st = state.write();
-                            let s = st.strings();
-                            st.toast = Some(ToastBanner {
-                                kind: ToastKind::Error,
-                                title: s.notice.to_string(),
-                                message: s.upload_format_limit.to_string(),
-                            });
-                        },
-                        "Test Format Error Toast"
                     }
                 }
             }

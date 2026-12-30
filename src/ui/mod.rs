@@ -1,15 +1,17 @@
-//! Root Dioxus UI component, clean-room SVG assets, chrome components, and screen views.
+//! Root Dioxus UI component, clean-room SVG assets, actions, chrome components, and screen views.
 
+pub mod actions;
 pub mod components;
 pub mod icons;
 pub mod theme;
 pub mod views;
 
+use std::sync::Arc;
+
 use dioxus::prelude::*;
 
-use crate::models::ClipType;
-use crate::services::create_platform_host;
-use crate::state::{AppRoute, AppState, ViewportMode};
+use crate::services::{create_platform_host, AppServices};
+use crate::state::{AppRoute, ViewportMode};
 use crate::ui::components::{CopyToastPill, ErrorToastBanner, ModalOverlay, Topbar};
 
 const TOKENS_CSS: &str = include_str!("../../assets/styles/tokens.css");
@@ -18,10 +20,36 @@ const APP_CSS: &str = include_str!("../../assets/styles/app.css");
 /// Root Dioxus application component shared across Desktop (`1280px`/`520px`) and Mobile (`Android`/`iOS`).
 #[component]
 pub fn AppRoot() -> Element {
-    let mut state = use_signal(|| {
-        let host = create_platform_host();
-        AppState::seeded_mock(host.kind().is_mobile())
+    let boot = use_hook(|| match AppServices::bootstrap() {
+        Ok((svc, st)) => Ok((Arc::new(svc), st)),
+        Err(first_err) => {
+            let fallback_host: Arc<dyn crate::services::PlatformHost> =
+                Arc::from(create_platform_host());
+            let fallback_dir = std::env::temp_dir().join("pindain_fallback");
+            match AppServices::bootstrap_with_host_and_dir(fallback_host, fallback_dir) {
+                Ok((svc, st)) => Ok((Arc::new(svc), st)),
+                Err(second_err) => Err(format!("{first_err}; fallback failed: {second_err}")),
+            }
+        }
     });
+
+    let (services, initial_state) = match boot {
+        Ok(pair) => pair,
+        Err(err_msg) => {
+            return rsx! {
+                style { "{TOKENS_CSS}\n{APP_CSS}" }
+                div { class: "app-frame",
+                    div { style: "padding:32px; max-width:560px; margin:auto; background:#FFDEDE; border:1px solid #FFC3C3; border-radius:4px; color:#FF6F6F;",
+                        h2 { style: "font-size:18px; margin-bottom:8px;", "Initialization Error" }
+                        p { style: "font-size:14px;", "{err_msg}" }
+                    }
+                }
+            };
+        }
+    };
+
+    provide_context(services.clone());
+    let mut state = use_signal(move || initial_state);
 
     let current_state = state.read().clone();
     let strings = current_state.strings();
@@ -30,6 +58,8 @@ pub fn AppRoot() -> Element {
         ViewportMode::Compact520 => "app-shell viewport-compact",
         ViewportMode::Mobile => "app-shell viewport-mobile",
     };
+
+    let services_kb = services.clone();
 
     rsx! {
         style { "{TOKENS_CSS}\n{APP_CSS}" }
@@ -43,8 +73,8 @@ pub fn AppRoot() -> Element {
                     let ctrl_or_cmd = mods.ctrl() || mods.meta();
                     let key = data.key();
 
-                    let mut st = state.write();
                     if key == Key::Escape {
+                        let mut st = state.write();
                         if st.dialog_locked {
                             st.close_modal();
                         } else if st.route == AppRoute::CaptureCanvas {
@@ -55,17 +85,15 @@ pub fn AppRoot() -> Element {
                     }
 
                     // Match tray.js: block CmdOrCtrl+1/2 while a modal dialog lock is active.
-                    if st.dialog_locked || !ctrl_or_cmd {
+                    if state.read().dialog_locked || !ctrl_or_cmd {
                         return;
                     }
                     match key {
                         Key::Character(ref ch) if ch == "1" => {
-                            st.ocr_session.clip_type = ClipType::Screenshot;
-                            st.navigate(AppRoute::CaptureCanvas);
+                            actions::start_capture_session(services_kb.clone(), state);
                         }
                         Key::Character(ref ch) if ch == "2" => {
-                            st.ocr_session.clip_type = ClipType::LocalFile;
-                            st.navigate(AppRoute::HomeLauncher);
+                            actions::import_local_image_via_picker(services_kb.clone(), state);
                         }
                         _ => {}
                     }
@@ -95,7 +123,7 @@ pub fn AppRoot() -> Element {
                             }
                             button {
                                 class: if current_state.route == AppRoute::CaptureCanvas { "nav-item active" } else { "nav-item" },
-                                onclick: move |_| state.write().navigate(AppRoute::CaptureCanvas),
+                                onclick: move |_| actions::start_capture_session(services.clone(), state),
                                 "{strings.ocr_screenshot}"
                             }
                             button {
@@ -112,7 +140,9 @@ pub fn AppRoot() -> Element {
                         }
 
                         div { class: "quota-card",
-                            span { class: "quota-tier", "Clean-Room Local" }
+                            span { class: "quota-tier",
+                                if current_state.settings.offline_mode { "Offline Local-First" } else { "Connected API" }
+                            }
                             span { class: "quota-count",
                                 "OCR Balance: {current_state.quota.ocr_balance}"
                             }

@@ -64,6 +64,7 @@ impl DownloadItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SavePathDraft {
     pub origin_platform: String,
+    pub document_id: Option<String>,
     pub file_name: String,
     pub selected_directory: String,
 }

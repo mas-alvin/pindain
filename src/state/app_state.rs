@@ -66,9 +66,12 @@ pub struct ToastBanner {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ActiveOcrSession {
     pub document_id: Option<DocumentId>,
+    pub page_id: Option<String>,
     pub clip_type: ClipType,
     pub image_base64: Option<String>,
     pub preview_data_url: Option<String>,
+    pub capture_source_png: Option<Vec<u8>>,
+    pub capture_preview_url: Option<String>,
     pub is_loading: bool,
     pub ocr_result: OcrParagraphResponse,
     pub editable_text: String,
@@ -148,11 +151,17 @@ impl AppState {
         self.route = route;
     }
 
-    /// Opens the Save Path modal (`savePath/index.html` flow).
-    pub fn open_save_path_modal(&mut self, origin_platform: &str, file_name: &str) {
+    /// Opens the Save Path modal (`savePath/index.html` flow) for a target document.
+    pub fn open_save_path_modal(
+        &mut self,
+        origin_platform: &str,
+        document_id: Option<String>,
+        file_name: &str,
+    ) {
         self.dialog_locked = true;
         self.modal = ModalState::SavePath(SavePathDraft {
             origin_platform: origin_platform.to_string(),
+            document_id,
             file_name: file_name.to_string(),
             selected_directory: self.settings.save_path.clone(),
         });
@@ -340,7 +349,7 @@ mod tests {
     fn modal_save_path_and_download_lock_cycle() {
         let mut st = AppState::seeded_mock(false);
         assert!(!st.dialog_locked);
-        st.open_save_path_modal("workspace", "Invoice.pdf");
+        st.open_save_path_modal("workspace", Some("doc-001".to_string()), "Invoice.pdf");
         assert!(st.dialog_locked);
         assert!(matches!(st.modal, ModalState::SavePath(_)));
 
