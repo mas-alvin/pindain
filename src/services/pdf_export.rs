@@ -11,7 +11,7 @@ use crate::models::{AppError, AppResult};
 const A4_WIDTH_PT: f64 = 595.0;
 const A4_HEIGHT_PT: f64 = 842.0;
 const PAGE_MARGIN_PT: f64 = 24.0;
-const DEFAULT_PDF_JPEG_QUALITY: u8 = 84;
+const DEFAULT_PDF_JPEG_QUALITY: u8 = 88;
 
 /// Contract for exporting scanned document pages into multi-page PDF documents.
 pub trait PdfExporter: Send + Sync {

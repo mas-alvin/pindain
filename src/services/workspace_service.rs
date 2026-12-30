@@ -406,7 +406,7 @@ impl AppServices {
             ExportFormat::ImageJpg | ExportFormat::ImagePng => {
                 let total_written = if page_images.len() == 1 {
                     let payload = if format == ExportFormat::ImageJpg {
-                        self.processor.encode_jpeg(&page_images[0], 86)?
+                        self.processor.encode_jpeg(&page_images[0], 92)?
                     } else {
                         page_images[0].clone()
                     };
@@ -422,7 +422,7 @@ impl AppServices {
                     for (idx, img_bytes) in page_images.iter().enumerate() {
                         let page_file = target_dir.join(format!("{stem}_p{}.{ext}", idx + 1));
                         let payload = if format == ExportFormat::ImageJpg {
-                            self.processor.encode_jpeg(img_bytes, 86)?
+                            self.processor.encode_jpeg(img_bytes, 92)?
                         } else {
                             img_bytes.clone()
                         };
