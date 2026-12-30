@@ -5,9 +5,11 @@ pub mod image_pipeline;
 pub mod pdf_export;
 pub mod platform;
 pub mod storage;
+pub mod workspace_service;
 
 pub use api_client::{CamScannerProtocolClient, OcrService};
 pub use image_pipeline::{ImageProcessor, PureRustImageProcessor};
 pub use pdf_export::{LopdfExporter, PdfExporter};
 pub use platform::{create_platform_host, PlatformHost, PlatformKind};
-pub use storage::{SqliteStorage, StorageRepository};
+pub use storage::{generate_device_id, new_folder_id, SqliteStorage, StorageRepository};
+pub use workspace_service::AppServices;

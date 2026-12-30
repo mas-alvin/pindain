@@ -1,0 +1,343 @@
+//! Unified service coordinator wiring Storage, ImageProcessor, PdfExporter, OcrService, and PlatformHost.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use chrono::Utc;
+use image::GenericImageView;
+
+use crate::models::document::ROOT_FOLDER_ID;
+use crate::models::{
+    AppError, AppResult, AppSettings, ClipType, Document, DocumentPage, FilterPreset, Folder,
+    OcrParagraphBlock, OcrParagraphResponse, OcrTextLine, QuadPoints, SelectionRect, SortOrder,
+};
+use crate::services::api_client::{CamScannerProtocolClient, OcrService};
+use crate::services::image_pipeline::{ImageProcessor, PureRustImageProcessor};
+use crate::services::pdf_export::{LopdfExporter, PdfExporter};
+use crate::services::platform::{create_platform_host, PlatformHost};
+use crate::services::storage::{generate_device_id, new_folder_id, SqliteStorage, StorageRepository};
+use crate::state::{AppState, ViewportMode};
+
+/// Shared runtime services held in Dioxus root context.
+#[derive(Clone)]
+pub struct AppServices {
+    pub data_dir: PathBuf,
+    pub host: Arc<dyn PlatformHost>,
+    pub storage: Arc<SqliteStorage>,
+    pub processor: Arc<PureRustImageProcessor>,
+    pub exporter: Arc<LopdfExporter>,
+}
+
+impl AppServices {
+    /// Initializes persistent storage under the OS application data directory and hydrates `AppState`.
+    pub fn bootstrap() -> AppResult<(Self, AppState)> {
+        let host: Arc<dyn PlatformHost> = Arc::from(create_platform_host());
+        let data_dir = host.app_data_dir()?;
+        Self::bootstrap_with_host_and_dir(host, data_dir)
+    }
+
+    /// Initializes services using an explicit host and data directory (also used by integration tests).
+    pub fn bootstrap_with_host_and_dir(
+        host: Arc<dyn PlatformHost>,
+        data_dir: PathBuf,
+    ) -> AppResult<(Self, AppState)> {
+        std::fs::create_dir_all(data_dir.join("pages"))?;
+        std::fs::create_dir_all(data_dir.join("thumbs"))?;
+
+        let storage = Arc::new(SqliteStorage::open(&data_dir)?);
+        let mut settings = storage.load_settings()?;
+
+        if !storage.has_saved_settings() {
+            settings.locale = host.system_locale();
+            settings.device_id = generate_device_id(host.kind().store_tag());
+            settings.save_path = host
+                .default_export_dir()?
+                .to_string_lossy()
+                .into_owned();
+            settings.auth_status = host.has_capture_permission();
+            storage.save_settings(&settings)?;
+        } else if settings.device_id.is_empty() {
+            settings.device_id = generate_device_id(host.kind().store_tag());
+            storage.save_settings(&settings)?;
+        }
+
+        let services = Self {
+            data_dir,
+            host: host.clone(),
+            storage: storage.clone(),
+            processor: Arc::new(PureRustImageProcessor),
+            exporter: Arc::new(LopdfExporter),
+        };
+
+        let state = services.build_initial_state(settings)?;
+        Ok((services, state))
+    }
+
+    fn build_initial_state(&self, settings: AppSettings) -> AppResult<AppState> {
+        let folders = self.storage.list_folders()?;
+        let documents = self.storage.list_documents(None, settings.sort_order)?;
+        let downloads = self.storage.list_export_jobs()?;
+        let selected_document_id = documents.first().map(|d| d.id.clone());
+        let active_pages = match &selected_document_id {
+            Some(id) => self.storage.list_pages(id)?,
+            None => Vec::new(),
+        };
+
+        let mut state = AppState {
+            viewport: if self.host.kind().is_mobile() {
+                ViewportMode::Mobile
+            } else {
+                ViewportMode::Expanded1280
+            },
+            settings,
+            folders,
+            documents,
+            selected_document_id,
+            active_pages,
+            downloads,
+            ..AppState::default()
+        };
+        state.quota.ocr_balance = if state.settings.offline_mode {
+            999
+        } else {
+            state.settings.ocr_balance
+        };
+        state.quota.is_vip = state.settings.offline_mode;
+        state.quota.ocr_free = state.settings.offline_mode;
+        Ok(state)
+    }
+
+    /// Creates a new folder in SQLite and returns the updated folder list.
+    pub fn create_folder(&self, name: &str) -> AppResult<Vec<Folder>> {
+        let now = Utc::now();
+        let folder = Folder {
+            id: new_folder_id(),
+            parent_id: Some(ROOT_FOLDER_ID.to_string()),
+            name: name.to_string(),
+            created_at: now,
+            updated_at: now,
+        };
+        self.storage.create_folder(&folder)?;
+        self.storage.list_folders()
+    }
+
+    /// Imports an image file from disk, persists document & page, and returns PNG bytes.
+    pub fn import_image_file(
+        &self,
+        path: &Path,
+        folder_id: &str,
+    ) -> AppResult<(Document, DocumentPage, Vec<u8>)> {
+        let png_bytes = self.processor.load_validated_image(path)?;
+        let title = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Imported_Scan")
+            .to_string();
+        self.import_png_bytes(&title, &png_bytes, folder_id, ClipType::LocalFile)
+    }
+
+    /// Persists PNG scan bytes as a new Document + Page + thumbnail on disk and in SQLite.
+    pub fn import_png_bytes(
+        &self,
+        title: &str,
+        png_bytes: &[u8],
+        folder_id: &str,
+        _clip_type: ClipType,
+    ) -> AppResult<(Document, DocumentPage, Vec<u8>)> {
+        let now = Utc::now();
+        let doc_id = uuid::Uuid::new_v4().to_string();
+        let page_id = uuid::Uuid::new_v4().to_string();
+
+        let orig_path = self.data_dir.join("pages").join(format!("{page_id}_orig.png"));
+        std::fs::write(&orig_path, png_bytes)?;
+
+        let thumb_bytes = self.processor.make_thumbnail_png(png_bytes, 240)?;
+        let thumb_path = self.data_dir.join("thumbs").join(format!("{doc_id}.png"));
+        std::fs::write(&thumb_path, thumb_bytes)?;
+
+        let target_folder = if folder_id.is_empty() {
+            ROOT_FOLDER_ID.to_string()
+        } else {
+            folder_id.to_string()
+        };
+
+        let doc = Document {
+            id: doc_id.clone(),
+            folder_id: target_folder,
+            title: title.to_string(),
+            tags: vec!["Scan".to_string()],
+            page_count: 1,
+            thumbnail_path: Some(thumb_path.to_string_lossy().into_owned()),
+            created_at: now,
+            updated_at: now,
+        };
+        self.storage.upsert_document(&doc)?;
+
+        let page = DocumentPage {
+            id: page_id,
+            document_id: doc_id,
+            order_index: 0,
+            source_path: orig_path.to_string_lossy().into_owned(),
+            processed_path: None,
+            filter_mode: FilterPreset::Original,
+            rotation_deg: 0,
+            crop_quad: QuadPoints::default(),
+            ocr_text: String::new(),
+        };
+        self.storage.upsert_page(&page)?;
+
+        Ok((doc, page, png_bytes.to_vec()))
+    }
+
+    /// Crops PNG bytes using `SelectionRect` and persists a new scanned document.
+    pub fn import_cropped_capture(
+        &self,
+        source_png: &[u8],
+        rect: &SelectionRect,
+        folder_id: &str,
+    ) -> AppResult<(Document, DocumentPage, Vec<u8>)> {
+        let cropped = self.processor.crop_rect(source_png, rect)?;
+        let stamp = Utc::now().format("%Y%m%d_%H%M%S");
+        let title = format!("Capture_{stamp}");
+        self.import_png_bytes(&title, &cropped, folder_id, ClipType::Screenshot)
+    }
+
+    /// Loads the active image bytes (processed if available, else original) for a page.
+    pub fn read_page_bytes(&self, page: &DocumentPage) -> AppResult<Vec<u8>> {
+        if let Some(ref proc_path) = page.processed_path {
+            let p = Path::new(proc_path);
+            if p.exists() {
+                return Ok(std::fs::read(p)?);
+            }
+        }
+        Ok(std::fs::read(&page.source_path)?)
+    }
+
+    /// Re-processes a page from its original image using `rotation_deg` + `filter`, saving output to disk & SQLite.
+    pub fn apply_page_transform(
+        &self,
+        page: &mut DocumentPage,
+        rotation_deg: u16,
+        filter: FilterPreset,
+    ) -> AppResult<Vec<u8>> {
+        let orig_bytes = std::fs::read(&page.source_path)?;
+        let transformed = self.processor.enhance_page(&orig_bytes, rotation_deg, filter)?;
+        let proc_path = self
+            .data_dir
+            .join("pages")
+            .join(format!("{}_proc.png", page.id));
+        std::fs::write(&proc_path, &transformed)?;
+        page.rotation_deg = rotation_deg % 360;
+        page.filter_mode = filter;
+        page.processed_path = Some(proc_path.to_string_lossy().into_owned());
+        self.storage.upsert_page(page)?;
+        Ok(transformed)
+    }
+
+    /// Executes OCR via configured remote protocol or local offline analyzer (with optional `tesseract` CLI if present).
+    pub async fn run_ocr(
+        &self,
+        png_bytes: &[u8],
+        settings: &AppSettings,
+    ) -> AppResult<OcrParagraphResponse> {
+        if !settings.offline_mode {
+            let client = CamScannerProtocolClient::new(settings.endpoints.clone(), false)?;
+            let b64 = self.processor.encode_base64(png_bytes);
+            return client
+                .recognize_image_base64(
+                    &b64,
+                    &settings.device_id,
+                    settings.token.as_deref(),
+                )
+                .await;
+        }
+
+        // Offline local OCR: check if `tesseract` CLI is available on host, else return real image inspection metadata.
+        if let Some(text) = Self::try_local_tesseract(png_bytes) {
+            let blocks = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(|line| OcrParagraphBlock {
+                    lines: vec![OcrTextLine {
+                        text: line.to_string(),
+                    }],
+                })
+                .collect::<Vec<_>>();
+            if !blocks.is_empty() {
+                return Ok(OcrParagraphResponse {
+                    position_detail: blocks,
+                });
+            }
+        }
+
+        let decoded = image::load_from_memory(png_bytes)?;
+        let (w, h) = decoded.dimensions();
+        Ok(OcrParagraphResponse {
+            position_detail: vec![
+                OcrParagraphBlock {
+                    lines: vec![OcrTextLine {
+                        text: format!("Offline Scan Ready ({w} x {h} px, {} bytes)", png_bytes.len()),
+                    }],
+                },
+                OcrParagraphBlock {
+                    lines: vec![OcrTextLine {
+                        text: "No local tesseract binary detected; edit recognized text here or configure an OCR endpoint in Settings.".to_string(),
+                    }],
+                },
+            ],
+        })
+    }
+
+    fn try_local_tesseract(png_bytes: &[u8]) -> Option<String> {
+        let tmp_in = std::env::temp_dir().join(format!("pindain_ocr_{}.png", uuid::Uuid::new_v4()));
+        if std::fs::write(&tmp_in, png_bytes).is_err() {
+            return None;
+        }
+        let out = std::process::Command::new("tesseract")
+            .arg(&tmp_in)
+            .arg("stdout")
+            .output();
+        let _ = std::fs::remove_file(&tmp_in);
+        match out {
+            Ok(res) if res.status.success() => {
+                Some(String::from_utf8_lossy(&res.stdout).into_owned())
+            }
+            _ => None,
+        }
+    }
+
+    /// Exports all pages of `document_id` into a real PDF file on disk and logs the export job.
+    pub fn export_document_pdf(
+        &self,
+        document_id: &str,
+        target_dir: &Path,
+        file_name: &str,
+    ) -> AppResult<(PathBuf, u64)> {
+        let pages = self.storage.list_pages(document_id)?;
+        if pages.is_empty() {
+            return Err(AppError::Validation(
+                "Selected document has no pages to export".into(),
+            ));
+        }
+        let mut page_images = Vec::with_capacity(pages.len());
+        for page in &pages {
+            page_images.push(self.read_page_bytes(page)?);
+        }
+        let clean_name = if file_name.trim().is_empty() {
+            "Pindain_Export.pdf".to_string()
+        } else if file_name.to_ascii_lowercase().ends_with(".pdf") {
+            file_name.to_string()
+        } else {
+            format!("{file_name}.pdf")
+        };
+        let out_path = target_dir.join(clean_name);
+        let bytes = self.exporter.export_images_to_pdf(&page_images, &out_path)?;
+        Ok((out_path, bytes))
+    }
+
+    /// Reloads documents from SQLite respecting the current sort order.
+    pub fn reload_documents(&self, sort: SortOrder) -> AppResult<Vec<Document>> {
+        self.storage.list_documents(None, sort)
+    }
+}

@@ -194,10 +194,73 @@ impl PlatformHost for DesktopHost {
 
     fn capture_source_image(&self) -> HostFuture<'_, Option<Vec<u8>>> {
         Box::pin(async move {
-            // Phase 4 integrates screen capture snapshot + interactive crop canvas.
-            Err(AppError::PlatformUnavailable(
-                "Screen capture backend will be wired in Phase 4".into(),
-            ))
+            let tmp_path = std::env::temp_dir()
+                .join(format!("pindain_cap_{}.png", uuid::Uuid::new_v4()));
+
+            let captured = {
+                #[cfg(target_os = "linux")]
+                {
+                    let candidates: &[(&str, &[&str])] = &[
+                        ("grim", &[]),
+                        ("gnome-screenshot", &["-f"]),
+                        ("spectacle", &["-b", "-n", "-o"]),
+                        ("scrot", &[]),
+                        ("import", &["-window", "root"]),
+                    ];
+                    let mut ok = false;
+                    for (bin, args) in candidates {
+                        if let Ok(mut cmd_out) = std::process::Command::new(bin)
+                            .args(*args)
+                            .arg(&tmp_path)
+                            .status()
+                        {
+                            if cmd_out.success() && tmp_path.exists() {
+                                ok = true;
+                                break;
+                            }
+                            let _ = &mut cmd_out;
+                        }
+                    }
+                    ok
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    std::process::Command::new("screencapture")
+                        .arg("-x")
+                        .arg(&tmp_path)
+                        .status()
+                        .map(|s| s.success() && tmp_path.exists())
+                        .unwrap_or(false)
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    let ps_script = format!(
+                        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+                         $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; \
+                         $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; \
+                         $g = [System.Drawing.Graphics]::FromImage($bmp); \
+                         $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size); \
+                         $bmp.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png)",
+                        tmp_path.display()
+                    );
+                    std::process::Command::new("powershell")
+                        .args(["-NoProfile", "-Command", &ps_script])
+                        .status()
+                        .map(|s| s.success() && tmp_path.exists())
+                        .unwrap_or(false)
+                }
+            };
+
+            if !captured {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(AppError::PlatformUnavailable(
+                    "No desktop screenshot tool available (Linux: install grim/gnome-screenshot/scrot); use sample capture or image upload.".into(),
+                ));
+            }
+
+            let bytes = std::fs::read(&tmp_path)?;
+            let _ = std::fs::remove_file(&tmp_path);
+            Ok(Some(bytes))
         })
     }
 
