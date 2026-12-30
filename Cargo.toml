@@ -69,3 +69,7 @@ panic = "deny"
 # Optimize image/PDF/SQLite dependencies during dev runs so large camera uploads process in <0.5s.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Prevent Wayland/X11/Windows SurfaceError::Timeout & 0x0 resize panics in upstream wgpu_context 0.1.2.
+[patch.crates-io]
+wgpu_context = { path = "patches/wgpu_context" }
