@@ -317,3 +317,329 @@ pub fn PermissionGuideIllustration() -> Element {
         }
     }
 }
+
+/// Magnifying glass search icon (`16x16`, `#8C8C8C`).
+#[component]
+pub fn IconSearch() -> Element {
+    rsx! {
+        svg { width: "16", height: "16", view_box: "0 0 24 24", fill: "none",
+            circle { cx: "11", cy: "11", r: "6.8", stroke: "#8C8C8C", stroke_width: "2" }
+            path { d: "M16.2 16.2L20.5 20.5", stroke: "#8C8C8C", stroke_width: "2", stroke_linecap: "round" }
+        }
+    }
+}
+
+/// Compact infinity icon (`15x15`, `#6B4E1B`) for local-unlimited badge.
+#[component]
+pub fn IconInfinityBadge() -> Element {
+    rsx! {
+        svg { width: "16", height: "12", view_box: "0 0 24 14", fill: "none",
+            path {
+                d: "M7.5 11C4.5 11 2.5 9.2 2.5 7C2.5 4.8 4.5 3 7.5 3C10.5 3 13.5 11 16.5 11C19.5 11 21.5 9.2 21.5 7C21.5 4.8 19.5 3 16.5 3C13.5 3 10.5 11 7.5 11Z",
+                stroke: "#6B4E1B",
+                stroke_width: "2",
+                stroke_linecap: "round",
+                stroke_linejoin: "round"
+            }
+        }
+    }
+}
+
+/// Warm golden crown badge icon (`20x20`).
+#[component]
+pub fn IconCrownGold() -> Element {
+    rsx! {
+        svg { width: "22", height: "22", view_box: "0 0 24 24", fill: "none",
+            path {
+                d: "M3.5 17.5L5.2 7.5L9.5 11.2L12 5.8L14.5 11.2L18.8 7.5L20.5 17.5H3.5Z",
+                fill: "#DFAA5B",
+                stroke: "#C88B32",
+                stroke_width: "1.2",
+                stroke_linejoin: "round"
+            }
+            rect { x: "4", y: "18.5", width: "16", height: "2", rx: "1", fill: "#C88B32" }
+        }
+    }
+}
+
+/// Quick tool: Smart Document Scanner icon (`24x24`, `#00B589`).
+#[component]
+pub fn IconToolScan() -> Element {
+    rsx! {
+        svg { width: "24", height: "24", view_box: "0 0 24 24", fill: "none",
+            path { d: "M4 8.5V6C4 4.9 4.9 4 6 4H8.5", stroke: "#00B589", stroke_width: "2.2", stroke_linecap: "round" }
+            path { d: "M15.5 4H18C19.1 4 20 4.9 20 6V8.5", stroke: "#00B589", stroke_width: "2.2", stroke_linecap: "round" }
+            path { d: "M4 15.5V18C4 19.1 4.9 20 6 20H8.5", stroke: "#00B589", stroke_width: "2.2", stroke_linecap: "round" }
+            path { d: "M15.5 20H18C19.1 20 20 19.1 20 18V15.5", stroke: "#00B589", stroke_width: "2.2", stroke_linecap: "round" }
+            rect { x: "4.5", y: "11", width: "15", height: "2.2", rx: "1.1", fill: "#00B589" }
+            rect { x: "7.5", y: "7.5", width: "9", height: "1.8", rx: "0.9", fill: "#7ADCC3" }
+            rect { x: "7.5", y: "14.8", width: "9", height: "1.8", rx: "0.9", fill: "#7ADCC3" }
+        }
+    }
+}
+
+/// Quick tool: PDF Tools emblem (`24x24`, `#F04E45`).
+#[component]
+pub fn IconToolPdf() -> Element {
+    rsx! {
+        svg { width: "24", height: "24", view_box: "0 0 24 24", fill: "none",
+            rect { x: "4", y: "3.5", width: "16", height: "17", rx: "3", fill: "#F04E45" }
+            path {
+                d: "M12 7.5C11.2 10.6 9.6 13.5 8 15.2C7.4 15.8 8.3 16.5 9.2 16C11.2 14.9 13.5 14.4 15.8 14.6C16.7 14.7 17 13.5 16.1 13.1C14.3 12.2 13 10 12.5 7.6C12.4 7.1 12.1 7.1 12 7.5Z",
+                stroke: "#FFFFFF",
+                stroke_width: "1.8",
+                stroke_linecap: "round",
+                stroke_linejoin: "round"
+            }
+        }
+    }
+}
+
+/// Quick tool: Import Image gallery icon (`24x24`, `#2E7CF6`).
+#[component]
+pub fn IconToolImportImage() -> Element {
+    rsx! {
+        svg { width: "24", height: "24", view_box: "0 0 24 24", fill: "none",
+            rect { x: "3.5", y: "4.5", width: "17", height: "15", rx: "3", fill: "#2E7CF6" }
+            circle { cx: "9", cy: "9.8", r: "1.8", fill: "#FFFFFF" }
+            path { d: "M6 17L10.5 12.5L13.5 15.2L16.2 12L19 17H6Z", fill: "#FFFFFF" }
+        }
+    }
+}
+
+/// Quick tool: Import File folder-in icon (`24x24`, `#2E7CF6`).
+#[component]
+pub fn IconToolImportFile() -> Element {
+    rsx! {
+        svg { width: "24", height: "24", view_box: "0 0 24 24", fill: "none",
+            path {
+                d: "M3 6.5C3 5.4 3.9 4.5 5 4.5H9.6L11.4 6.5H19C20.1 6.5 21 7.4 21 8.5V17.5C21 18.6 20.1 19.5 19 19.5H5C3.9 19.5 3 18.6 3 17.5V6.5Z",
+                fill: "#2E7CF6"
+            }
+            path {
+                d: "M15.5 13H9.2M9.2 13L11.7 10.5M9.2 13L11.7 15.5",
+                stroke: "#FFFFFF",
+                stroke_width: "2",
+                stroke_linecap: "round",
+                stroke_linejoin: "round"
+            }
+        }
+    }
+}
+
+/// Quick tool: ID Card scan icon (`24x24`, `#16B89A`).
+#[component]
+pub fn IconToolIdCard() -> Element {
+    rsx! {
+        svg { width: "24", height: "24", view_box: "0 0 24 24", fill: "none",
+            rect { x: "3", y: "5.5", width: "18", height: "13", rx: "2.5", fill: "#16B89A" }
+            circle { cx: "8.5", cy: "10.6", r: "2", fill: "#FFFFFF" }
+            path { d: "M5.8 15.5C6.4 13.8 7.5 13.2 8.5 13.2C9.5 13.2 10.6 13.8 11.2 15.5", stroke: "#FFFFFF", stroke_width: "1.6", stroke_linecap: "round" }
+            rect { x: "13.2", y: "9.5", width: "5", height: "1.8", rx: "0.9", fill: "#FFFFFF" }
+            rect { x: "13.2", y: "13", width: "4", height: "1.8", rx: "0.9", fill: "#B8F2E6" }
+        }
+    }
+}
+
+/// Quick tool: Electronic Signature nib icon (`24x24`, `#16B89A`).
+#[component]
+pub fn IconToolSign() -> Element {
+    rsx! {
+        svg { width: "24", height: "24", view_box: "0 0 24 24", fill: "none",
+            path {
+                d: "M17.5 4.5C15 5.2 11.5 8.5 9.8 13.5L13 15C16.8 12.2 19.2 8.5 19.5 5.5C19.6 4.8 18.6 4.2 17.5 4.5Z",
+                fill: "#16B89A"
+            }
+            path { d: "M9.5 14L7.2 17.2", stroke: "#16B89A", stroke_width: "2", stroke_linecap: "round" }
+            path { d: "M5 19C8 17.5 10.5 19.5 13.5 18.2C15.5 17.4 17.2 18.5 19 18.5", stroke: "#16B89A", stroke_width: "2", stroke_linecap: "round" }
+        }
+    }
+}
+
+/// Quick tool: QR Code scanner icon (`24x24`, `#16B89A`).
+#[component]
+pub fn IconToolQr() -> Element {
+    rsx! {
+        svg { width: "24", height: "24", view_box: "0 0 24 24", fill: "none",
+            rect { x: "4", y: "4", width: "6.5", height: "6.5", rx: "1.2", stroke: "#16B89A", stroke_width: "1.8" }
+            rect { x: "6.2", y: "6.2", width: "2.1", height: "2.1", fill: "#16B89A" }
+            rect { x: "13.5", y: "4", width: "6.5", height: "6.5", rx: "1.2", stroke: "#16B89A", stroke_width: "1.8" }
+            rect { x: "15.7", y: "6.2", width: "2.1", height: "2.1", fill: "#16B89A" }
+            rect { x: "4", y: "13.5", width: "6.5", height: "6.5", rx: "1.2", stroke: "#16B89A", stroke_width: "1.8" }
+            rect { x: "6.2", y: "15.7", width: "2.1", height: "2.1", fill: "#16B89A" }
+            rect { x: "13.8", y: "13.8", width: "2.5", height: "2.5", rx: "0.5", fill: "#16B89A" }
+            rect { x: "17.5", y: "13.8", width: "2.5", height: "2.5", rx: "0.5", fill: "#16B89A" }
+            rect { x: "13.8", y: "17.5", width: "2.5", height: "2.5", rx: "0.5", fill: "#16B89A" }
+            rect { x: "17.5", y: "17.5", width: "2.5", height: "2.5", rx: "0.5", fill: "#7ADCC3" }
+        }
+    }
+}
+
+/// Quick tool: All Tools 4-tile grid icon (`24x24`, `#16B89A`).
+#[component]
+pub fn IconToolAllGrid() -> Element {
+    rsx! {
+        svg { width: "24", height: "24", view_box: "0 0 24 24", fill: "none",
+            rect { x: "4", y: "4", width: "7", height: "7", rx: "1.8", fill: "#16B89A" }
+            rect { x: "13", y: "4", width: "7", height: "7", rx: "1.8", fill: "#16B89A" }
+            rect { x: "4", y: "13", width: "7", height: "7", rx: "1.8", fill: "#16B89A" }
+            rect { x: "13", y: "13", width: "7", height: "7", rx: "1.8", fill: "#6EE7B7" }
+        }
+    }
+}
+
+/// Tiny stacked page icon (`12x12`, `#999999`) beside document timestamp.
+#[component]
+pub fn IconDocPageCount() -> Element {
+    rsx! {
+        svg { width: "12", height: "12", view_box: "0 0 16 16", fill: "none",
+            rect { x: "3", y: "3.5", width: "8", height: "10", rx: "1.2", stroke: "#999999", stroke_width: "1.3" }
+            path { d: "M6 2H12C12.6 2 13 2.4 13 3V11", stroke: "#999999", stroke_width: "1.3", stroke_linecap: "round" }
+        }
+    }
+}
+
+/// Teal 4-point sparkle icon (`14x14`, `#00B589`) matching the `Ke Word` pill.
+#[component]
+pub fn IconSparkle() -> Element {
+    rsx! {
+        svg { width: "14", height: "14", view_box: "0 0 20 20", fill: "none",
+            path {
+                d: "M9 2L10.7 6.8L15.5 8.5L10.7 10.2L9 15L7.3 10.2L2.5 8.5L7.3 6.8L9 2Z",
+                fill: "#00B589"
+            }
+            circle { cx: "15.5", cy: "14.5", r: "1.5", fill: "#5EEAD4" }
+        }
+    }
+}
+
+/// White camera icon (`26x26`) inside the circular mobile FAB.
+#[component]
+pub fn IconCameraWhite() -> Element {
+    rsx! {
+        svg { width: "26", height: "26", view_box: "0 0 24 24", fill: "none",
+            path {
+                d: "M4 8.5C4 7.4 4.9 6.5 6 6.5H8.2L9.6 4.5H14.4L15.8 6.5H18C19.1 6.5 20 7.4 20 8.5V17.5C20 18.6 19.1 19.5 18 19.5H6C4.9 19.5 4 18.6 4 17.5V8.5Z",
+                fill: "#FFFFFF"
+            }
+            circle { cx: "12", cy: "13", r: "3.4", fill: "#00B589" }
+            circle { cx: "12", cy: "13", r: "1.7", fill: "#FFFFFF" }
+        }
+    }
+}
+
+/// Navigation icon: Home (`Beranda`).
+#[component]
+pub fn IconNavHome(active: bool) -> Element {
+    let color = if active { "#00B589" } else { "#9AA0A6" };
+    rsx! {
+        svg { width: "21", height: "21", view_box: "0 0 24 24", fill: "none",
+            if active {
+                path { d: "M4 10.8L12 4L20 10.8V19.5C20 20.1 19.6 20.5 19 20.5H14.5V14.5H9.5V20.5H5C4.4 20.5 4 20.1 4 19.5V10.8Z", fill: "{color}" }
+            } else {
+                path { d: "M4 10.8L12 4L20 10.8V19.5C20 20.1 19.6 20.5 19 20.5H14.5V14.5H9.5V20.5H5C4.4 20.5 4 20.1 4 19.5V10.8Z", stroke: "{color}", stroke_width: "1.8", stroke_linejoin: "round" }
+            }
+        }
+    }
+}
+
+/// Navigation icon: Files (`File Saya`).
+#[component]
+pub fn IconNavFiles(active: bool) -> Element {
+    let color = if active { "#00B589" } else { "#9AA0A6" };
+    let line_color = if active { "#FFFFFF" } else { "#9AA0A6" };
+    rsx! {
+        svg { width: "21", height: "21", view_box: "0 0 24 24", fill: "none",
+            if active {
+                rect { x: "5", y: "3.5", width: "14", height: "17", rx: "2.2", fill: "{color}" }
+                rect { x: "8.5", y: "9", width: "7", height: "1.8", rx: "0.9", fill: "{line_color}" }
+                rect { x: "8.5", y: "13", width: "5", height: "1.8", rx: "0.9", fill: "{line_color}" }
+            } else {
+                rect { x: "5", y: "3.5", width: "14", height: "17", rx: "2.2", stroke: "{color}", stroke_width: "1.8" }
+                rect { x: "8.5", y: "9", width: "7", height: "1.6", rx: "0.8", fill: "{line_color}" }
+                rect { x: "8.5", y: "13", width: "5", height: "1.6", rx: "0.8", fill: "{line_color}" }
+            }
+        }
+    }
+}
+
+/// Navigation icon: Tools (`Alat`).
+#[component]
+pub fn IconNavTools(active: bool) -> Element {
+    let color = if active { "#00B589" } else { "#9AA0A6" };
+    rsx! {
+        svg { width: "21", height: "21", view_box: "0 0 24 24", fill: "none",
+            rect { x: "4.5", y: "4.5", width: "6.5", height: "6.5", rx: "1.5", fill: "{color}" }
+            rect { x: "13", y: "4.5", width: "6.5", height: "6.5", rx: "1.5", fill: "{color}" }
+            rect { x: "4.5", y: "13", width: "6.5", height: "6.5", rx: "1.5", fill: "{color}" }
+            rect { x: "13", y: "13", width: "6.5", height: "6.5", rx: "1.5", fill: "{color}" }
+        }
+    }
+}
+
+/// Navigation icon: Profile / Settings (`Saya`).
+#[component]
+pub fn IconNavMe(active: bool) -> Element {
+    let color = if active { "#00B589" } else { "#9AA0A6" };
+    rsx! {
+        svg { width: "21", height: "21", view_box: "0 0 24 24", fill: "none",
+            circle { cx: "12", cy: "8.5", r: "3.8", fill: "{color}" }
+            path {
+                d: "M5 19.5C5.6 15.8 8.4 14 12 14C15.6 14 18.4 15.8 19 19.5",
+                fill: "{color}"
+            }
+        }
+    }
+}
+
+/// Navigation icon: Quick OCR / Studio (`18x18`).
+#[component]
+pub fn IconNavOcr(active: bool) -> Element {
+    let color = if active { "#00B589" } else { "#64748B" };
+    rsx! {
+        svg { width: "18", height: "18", view_box: "0 0 24 24", fill: "none",
+            path { d: "M4 8V5.5C4 4.7 4.7 4 5.5 4H8", stroke: "{color}", stroke_width: "2", stroke_linecap: "round" }
+            path { d: "M16 4H18.5C19.3 4 20 4.7 20 5.5V8", stroke: "{color}", stroke_width: "2", stroke_linecap: "round" }
+            path { d: "M4 16V18.5C4 19.3 4.7 20 5.5 20H8", stroke: "{color}", stroke_width: "2", stroke_linecap: "round" }
+            path { d: "M16 20H18.5C19.3 20 20 19.3 20 18.5V16", stroke: "{color}", stroke_width: "2", stroke_linecap: "round" }
+            path { d: "M8 10H16M12 10V16", stroke: "{color}", stroke_width: "2", stroke_linecap: "round" }
+        }
+    }
+}
+
+/// Back arrow icon (`18x18`).
+#[component]
+pub fn IconArrowLeft() -> Element {
+    rsx! {
+        svg { width: "18", height: "18", view_box: "0 0 24 24", fill: "none",
+            path { d: "M15 5L8 12L15 19", stroke: "#212121", stroke_width: "2", stroke_linecap: "round", stroke_linejoin: "round" }
+        }
+    }
+}
+
+/// Grid view toggle icon (`16x16`).
+#[component]
+pub fn IconGridView(active: bool) -> Element {
+    let color = if active { "#00B589" } else { "#64748B" };
+    rsx! {
+        svg { width: "16", height: "16", view_box: "0 0 20 20", fill: "none",
+            rect { x: "3", y: "3", width: "6", height: "6", rx: "1", stroke: "{color}", stroke_width: "1.6" }
+            rect { x: "11", y: "3", width: "6", height: "6", rx: "1", stroke: "{color}", stroke_width: "1.6" }
+            rect { x: "3", y: "11", width: "6", height: "6", rx: "1", stroke: "{color}", stroke_width: "1.6" }
+            rect { x: "11", y: "11", width: "6", height: "6", rx: "1", stroke: "{color}", stroke_width: "1.6" }
+        }
+    }
+}
+
+/// List view toggle icon (`16x16`).
+#[component]
+pub fn IconListView(active: bool) -> Element {
+    let color = if active { "#00B589" } else { "#64748B" };
+    rsx! {
+        svg { width: "16", height: "16", view_box: "0 0 20 20", fill: "none",
+            rect { x: "3", y: "4", width: "14", height: "2", rx: "1", fill: "{color}" }
+            rect { x: "3", y: "9", width: "14", height: "2", rx: "1", fill: "{color}" }
+            rect { x: "3", y: "14", width: "10", height: "2", rx: "1", fill: "{color}" }
+        }
+    }
+}

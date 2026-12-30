@@ -5,9 +5,9 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::services::AppServices;
-use crate::state::AppState;
+use crate::state::{AppRoute, AppState, ViewportMode};
 use crate::ui::actions;
-use crate::ui::icons::HeroScannerIllustration;
+use crate::ui::icons::{HeroScannerIllustration, IconArrowLeft};
 
 /// Home Quick-OCR view with illustration, 2 primary buttons, and live drag-and-drop overlay.
 #[component]
@@ -16,6 +16,8 @@ pub fn HomeLauncherView(mut state: Signal<AppState>) -> Element {
     let snapshot = state.read();
     let strings = snapshot.strings();
     let drag_active = snapshot.drag_over_active;
+    let is_mobile =
+        cfg!(any(target_os = "android", target_os = "ios")) || snapshot.viewport == ViewportMode::Mobile;
 
     let shortcut_label = if cfg!(target_os = "macos") {
         "Command+1"
@@ -28,6 +30,20 @@ pub fn HomeLauncherView(mut state: Signal<AppState>) -> Element {
     let svc_drop = services.clone();
 
     rsx! {
+        div { style: "display:flex; flex-direction:column; width:100%; height:100%;",
+            if is_mobile {
+                div { class: "mobile-subview-header",
+                    button {
+                        class: "btn-neutral",
+                        style: "border:none; background:transparent; padding:0 6px;",
+                        onclick: move |_| state.write().navigate(AppRoute::Workspace),
+                        IconArrowLeft {}
+                        span { "{strings.back_label}" }
+                    }
+                    span { style: "font-size:15px; font-weight:700; color:#1F2329;", "{strings.nav_quick_ocr}" }
+                    span {}
+                }
+            }
         div {
             class: "home-stage",
             ondragover: move |ev| {
@@ -81,6 +97,7 @@ pub fn HomeLauncherView(mut state: Signal<AppState>) -> Element {
                     "{strings.ocr_drag_area}"
                 }
             }
+        }
         }
     }
 }

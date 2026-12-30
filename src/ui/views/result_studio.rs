@@ -7,9 +7,9 @@ use dioxus::prelude::*;
 
 use crate::models::{ExportFormat, FilterPreset, NormalizedPoint, QuadPoints};
 use crate::services::{AppServices, StorageRepository};
-use crate::state::AppState;
+use crate::state::{AppRoute, AppState, ViewportMode};
 use crate::ui::actions;
-use crate::ui::icons::IconOcrLoader;
+use crate::ui::icons::{IconArrowLeft, IconOcrLoader};
 
 fn set_quad_corner(quad: &mut QuadPoints, idx: usize, nx: f32, ny: f32) {
     let pt = NormalizedPoint {
@@ -58,6 +58,8 @@ pub fn ResultStudioView(mut state: Signal<AppState>) -> Element {
     let current_quad = session.crop_quad;
     let is_crop_mode = session.crop_editing;
     let current_text = session.editable_text.clone();
+    let is_mobile =
+        cfg!(any(target_os = "android", target_os = "ios")) || snapshot.viewport == ViewportMode::Mobile;
 
     let (ow, oh) = session.orig_dimensions;
     let scale = (380.0 / f64::from(ow.max(1))).min(440.0 / f64::from(oh.max(1)));
@@ -85,6 +87,33 @@ pub fn ResultStudioView(mut state: Signal<AppState>) -> Element {
     let svc_copy = services.clone();
 
     rsx! {
+        div { style: "display:flex; flex-direction:column; width:100%; height:100%;",
+            if is_mobile {
+                div { class: "mobile-subview-header",
+                    button {
+                        class: "btn-neutral",
+                        style: "border:none; background:transparent; padding:0 6px;",
+                        onclick: move |_| state.write().navigate(AppRoute::Workspace),
+                        IconArrowLeft {}
+                        span { "{strings.back_label}" }
+                    }
+                    span { style: "font-size:15px; font-weight:700; color:#1F2329;", "{strings.ocr_result_title}" }
+                    button {
+                        class: "btn-primary",
+                        style: "height:30px; min-height:30px; padding:0 12px; font-size:12px;",
+                        onclick: move |_| {
+                            let export_doc = state.read().ocr_session.document_id.clone();
+                            state.write().open_save_path_modal_with_format(
+                                "resultWindow",
+                                export_doc,
+                                "Scan_Document.pdf",
+                                ExportFormat::PdfMatchPhoto,
+                            );
+                        },
+                        "{strings.export_pdf}"
+                    }
+                }
+            }
         div { class: "result-container",
             div { class: "result-left",
                 if is_crop_mode {
@@ -266,7 +295,7 @@ pub fn ResultStudioView(mut state: Signal<AppState>) -> Element {
                         }
                         button {
                             class: "btn-neutral",
-                            style: "height:36px;",
+                            style: "height:36px; min-height:36px; max-height:36px;",
                             onclick: move |_| {
                                 let export_doc = state.read().ocr_session.document_id.clone();
                                 state.write().open_save_path_modal_with_format(
@@ -289,6 +318,7 @@ pub fn ResultStudioView(mut state: Signal<AppState>) -> Element {
                     }
                 }
             }
+        }
         }
     }
 }

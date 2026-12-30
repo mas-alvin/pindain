@@ -1,11 +1,21 @@
 :root {
-  /* Brand & Action Colors (SPECIFICATION.md §5.1) */
+  /* Brand & Action Colors (SPECIFICATION.md §5.1 + Unified Web/Mobile Parity) */
   --color-brand-primary: #19BCAA;
+  --color-brand-emerald: #00B589;
   --color-brand-hover: #16A898;
-  --color-brand-soft: #E9F8F6;
+  --color-brand-soft: #E8F8F4;
   --color-action-blue: #45A6F8;
   --color-action-blue-hover: #2A97F0;
   --color-danger-close: #FF5348;
+
+  /* Quick Tool Pastel Tile Surfaces (Mobile & Web Tools parity) */
+  --tile-mint-bg: #E8F8F4;
+  --tile-red-bg: #FEECEB;
+  --tile-blue-bg: #EBF3FE;
+  --pill-surface: #F4F5F7;
+  --badge-free-bg: #FDF3E0;
+  --badge-free-text: #6B4E1B;
+  --badge-hot-red: #FF4D4F;
 
   /* Error & Feedback */
   --color-error-text: #FF6F6F;
@@ -13,16 +23,18 @@
   --color-error-border: #FFC3C3;
 
   /* Text */
-  --color-text-primary: #212121;
-  --color-text-secondary: #5A5A5A;
+  --color-text-primary: #1F2329;
+  --color-text-secondary: #646A73;
+  --color-text-muted: #999999;
   --color-text-toolbar: #343434;
 
   /* Surfaces & Borders */
-  --color-border-neutral: #CCCCCC;
+  --color-border-neutral: #D0D5DD;
+  --color-border-subtle: #EFF1F4;
   --color-bg-surface: #FFFFFF;
-  --color-bg-canvas: #F5F6F7;
+  --color-bg-canvas: #F7F8FA;
   --color-bg-toolbar: #F5F5F5;
-  --color-bg-hover-subtle: #F4F4F4;
+  --color-bg-hover-subtle: #F2F4F7;
   --color-bg-track: #F1F1F1;
 
   /* Overlays & Shadows */
@@ -30,18 +42,20 @@
   --color-toast-dark: rgba(0, 0, 0, 0.8);
   --color-size-badge: rgba(40, 40, 40, 0.8);
   --color-drag-bg: rgba(175, 175, 175, 0.1);
-  --shadow-card-preview: 0 0 16px 0 rgba(0, 0, 0, 0.16);
+  --shadow-card-preview: 0 4px 16px rgba(15, 23, 42, 0.08);
   --shadow-toolbar: 0 0 20px rgba(0, 0, 0, 0.4);
   --shadow-error-toast: 0 2px 6px 0 rgba(254, 53, 53, 0.12);
   --shadow-modal: 0 12px 36px rgba(0, 0, 0, 0.18);
+  --shadow-fab: 0 6px 16px rgba(0, 181, 137, 0.36);
 
   /* Typography */
   --font-sans: "PingFangSC-Regular", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", sans-serif;
   --font-mono: Arial, Consolas, monospace, sans-serif;
 
   /* Radii */
-  --radius-control: 2px;
-  --radius-overlay: 4px;
+  --radius-control: 6px;
+  --radius-overlay: 10px;
+  --radius-pill: 18px;
   --radius-progress: 5px;
 }
 

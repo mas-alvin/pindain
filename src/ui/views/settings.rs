@@ -1,4 +1,4 @@
-//! Application Settings view persisting locale, savePath, and API profile via `SqliteStorage`.
+//! Application Settings / Mobile "Saya" profile & preferences view.
 
 use std::sync::Arc;
 
@@ -6,55 +6,122 @@ use dioxus::prelude::*;
 
 use crate::models::{ApiEndpointMap, ApiEnvironment, LocaleId};
 use crate::services::{AppServices, StorageRepository};
-use crate::state::{AppState, ModalState};
-use crate::ui::icons::IconBrandLogoLarge;
+use crate::state::{AppState, ModalState, ViewportMode};
+use crate::ui::icons::{IconBrandLogoLarge, IconInfinityBadge};
 
-/// Settings & diagnostics view.
+/// Settings (`Pengaturan` on Desktop, `Saya` tab on Mobile).
 #[component]
 pub fn SettingsView(mut state: Signal<AppState>) -> Element {
     let services = use_context::<Arc<AppServices>>();
     let snapshot = state.read().clone();
     let strings = snapshot.strings();
     let locale_code = snapshot.settings.locale.code();
+    let is_mobile =
+        cfg!(any(target_os = "android", target_os = "ios")) || snapshot.viewport == ViewportMode::Mobile;
 
     let svc_loc = services.clone();
+    let svc_btn_id = services.clone();
+    let svc_btn_en = services.clone();
     let svc_off = services.clone();
     let svc_on = services.clone();
     let svc_test = services.clone();
     let svc_dir = services.clone();
 
     rsx! {
-        div { class: "workspace-wrap",
-            h2 { style: "font-size:20px; color:#212121;", "{strings.nav_settings}" }
+        div {
+            class: "workspace-wrap",
+            style: if is_mobile { "padding:16px 16px 88px; gap:12px;" } else { "" },
+            h2 { style: "font-size:20px; font-weight:700; color:#1F2329;",
+                if is_mobile { "{strings.tab_me}" } else { "{strings.nav_settings}" }
+            }
 
-            div { style: "display:flex; flex-direction:column; gap:14px; max-width:640px;",
-                div { style: "padding:16px; border:1px solid #F1F1F1; border-radius:4px; background:#F5F6F7; display:flex; align-items:center; gap:14px;",
-                    IconBrandLogoLarge {}
-                    div { style: "display:flex; flex-direction:column; gap:3px;",
-                        div { style: "font-size:16px; font-weight:700; color:#212121;", "Pindain" }
-                        div { style: "font-size:13px; color:#5A5A5A;", "Smart Document Scanner — Multi-Platform Rust & Dioxus" }
+            div { style: "display:flex; flex-direction:column; gap:12px; max-width:680px;",
+                div { style: "padding:16px; border:1px solid #EFF1F4; border-radius:12px; background:#FFFFFF; display:flex; align-items:center; justify-content:space-between; gap:12px;",
+                    div { style: "display:flex; align-items:center; gap:14px;",
+                        IconBrandLogoLarge {}
+                        div { style: "display:flex; flex-direction:column; gap:3px;",
+                            div { style: "font-size:16px; font-weight:700; color:#1F2329;", "Pindain" }
+                            div { style: "font-size:12px; color:#646A73;", "Smart Document Scanner · Local-First" }
+                            div { style: "font-size:12px; color:#00B589; font-weight:600;",
+                                "Docs: {snapshot.documents.len()} · OCR: {snapshot.quota.ocr_balance}"
+                            }
+                        }
                     }
-                }
-                div { style: "padding:16px; border:1px solid #F1F1F1; border-radius:4px; display:flex; flex-direction:column; gap:8px;",
-                    label { style: "font-size:14px; font-weight:600; color:#212121;", "Language / Locale" }
-                    select {
-                        class: "sort-select",
-                        value: "{locale_code}",
-                        onchange: move |ev| {
-                            let loc = LocaleId::from_code(&ev.value());
+                    button {
+                        class: "free-badge-pill",
+                        onclick: move |_| {
                             let mut st = state.write();
-                            st.set_locale(loc);
-                            let _ = svc_loc.storage.save_settings(&st.settings);
+                            st.dialog_locked = true;
+                            st.modal = ModalState::QuotaGate { is_logged_in: false };
                         },
-                        option { value: "en-us", "English (en-us)" }
-                        option { value: "id-id", "Bahasa Indonesia (id-id)" }
-                        option { value: "zh-cn", "简体中文 (zh-cn)" }
-                        option { value: "zh-tw", "繁體中文 (zh-tw)" }
+                        IconInfinityBadge {}
+                        span { "Free" }
                     }
                 }
 
-                div { style: "padding:16px; border:1px solid #F1F1F1; border-radius:4px; display:flex; flex-direction:column; gap:8px;",
-                    label { style: "font-size:14px; font-weight:600; color:#212121;", "{strings.download_to}" }
+                div { style: "padding:16px; border:1px solid #EFF1F4; border-radius:12px; background:#FFFFFF; display:flex; flex-direction:column; gap:10px;",
+                    label { style: "font-size:14px; font-weight:600; color:#1F2329;", "Language / Bahasa" }
+                    div { style: "display:flex; flex-wrap:wrap; gap:8px;",
+                        button {
+                            class: if snapshot.settings.locale == LocaleId::IdId { "btn-primary" } else { "btn-neutral" },
+                            onclick: move |_| {
+                                let mut st = state.write();
+                                st.set_locale(LocaleId::IdId);
+                                let _ = svc_btn_id.storage.save_settings(&st.settings);
+                            },
+                            "Bahasa Indonesia"
+                        }
+                        button {
+                            class: if snapshot.settings.locale == LocaleId::EnUs { "btn-primary" } else { "btn-neutral" },
+                            onclick: move |_| {
+                                let mut st = state.write();
+                                st.set_locale(LocaleId::EnUs);
+                                let _ = svc_btn_en.storage.save_settings(&st.settings);
+                            },
+                            "English"
+                        }
+                        select {
+                            class: "sort-select",
+                            value: "{locale_code}",
+                            onchange: move |ev| {
+                                let loc = LocaleId::from_code(&ev.value());
+                                let mut st = state.write();
+                                st.set_locale(loc);
+                                let _ = svc_loc.storage.save_settings(&st.settings);
+                            },
+                            option { value: "id-id", "Bahasa Indonesia (id-id)" }
+                            option { value: "en-us", "English (en-us)" }
+                            option { value: "zh-cn", "简体中文 (zh-cn)" }
+                            option { value: "zh-tw", "繁體中文 (zh-tw)" }
+                        }
+                    }
+                }
+
+                if !cfg!(any(target_os = "android", target_os = "ios")) {
+                    div { style: "padding:16px; border:1px solid #EFF1F4; border-radius:12px; background:#FFFFFF; display:flex; flex-direction:column; gap:8px;",
+                        label { style: "font-size:14px; font-weight:600; color:#1F2329;", "UI Mode Preview" }
+                        div { style: "display:flex; flex-wrap:wrap; gap:8px;",
+                            button {
+                                class: if snapshot.viewport == ViewportMode::Expanded1280 { "btn-primary" } else { "btn-neutral" },
+                                onclick: move |_| state.write().viewport = ViewportMode::Expanded1280,
+                                "Desktop / Web"
+                            }
+                            button {
+                                class: if snapshot.viewport == ViewportMode::Compact520 { "btn-primary" } else { "btn-neutral" },
+                                onclick: move |_| state.write().viewport = ViewportMode::Compact520,
+                                "Compact 520px"
+                            }
+                            button {
+                                class: if snapshot.viewport == ViewportMode::Mobile { "btn-primary" } else { "btn-neutral" },
+                                onclick: move |_| state.write().viewport = ViewportMode::Mobile,
+                                "Mobile UI"
+                            }
+                        }
+                    }
+                }
+
+                div { style: "padding:16px; border:1px solid #EFF1F4; border-radius:12px; background:#FFFFFF; display:flex; flex-direction:column; gap:8px;",
+                    label { style: "font-size:14px; font-weight:600; color:#1F2329;", "{strings.download_to}" }
                     div { style: "display:flex; gap:8px; align-items:center;",
                         input {
                             class: "save-path-input",
@@ -77,11 +144,11 @@ pub fn SettingsView(mut state: Signal<AppState>) -> Element {
                             "{strings.download_browse}"
                         }
                     }
-                    p { style: "font-size:12px; color:#5A5A5A;", "Device ID: {snapshot.settings.device_id}" }
+                    p { style: "font-size:12px; color:#646A73;", "Device ID: {snapshot.settings.device_id}" }
                 }
 
-                div { style: "padding:16px; border:1px solid #F1F1F1; border-radius:4px; display:flex; flex-direction:column; gap:8px;",
-                    label { style: "font-size:14px; font-weight:600; color:#212121;", "API Profile" }
+                div { style: "padding:16px; border:1px solid #EFF1F4; border-radius:12px; background:#FFFFFF; display:flex; flex-direction:column; gap:8px;",
+                    label { style: "font-size:14px; font-weight:600; color:#1F2329;", "API Profile" }
                     div { style: "display:flex; flex-wrap:wrap; gap:8px;",
                         button {
                             class: if snapshot.settings.api_env == ApiEnvironment::OfflineLocal { "btn-primary" } else { "btn-neutral" },
@@ -117,10 +184,10 @@ pub fn SettingsView(mut state: Signal<AppState>) -> Element {
                             "Sandbox Endpoints"
                         }
                     }
-                    p { style: "font-size:12px; color:#5A5A5A;", "OAPI Base: {snapshot.settings.endpoints.oapi}" }
+                    p { style: "font-size:12px; color:#646A73;", "OAPI Base: {snapshot.settings.endpoints.oapi}" }
                 }
 
-                div { style: "padding:16px; border:1px solid #F1F1F1; border-radius:4px; display:flex; flex-wrap:wrap; gap:10px;",
+                div { style: "padding:16px; border:1px solid #EFF1F4; border-radius:12px; background:#FFFFFF; display:flex; flex-wrap:wrap; gap:10px;",
                     button {
                         class: "btn-outline",
                         onclick: move |_| {

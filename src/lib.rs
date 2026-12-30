@@ -23,8 +23,8 @@ pub fn launch_app() {
     {
         let attrs = dioxus::native::WindowAttributes::default()
             .with_title("Pindain")
-            .with_inner_size(dioxus::native::LogicalSize::new(1024.0_f64, 768.0_f64))
-            .with_min_inner_size(dioxus::native::LogicalSize::new(520.0_f64, 520.0_f64));
+            .with_inner_size(dioxus::native::LogicalSize::new(1200.0_f64, 780.0_f64))
+            .with_min_inner_size(dioxus::native::LogicalSize::new(390.0_f64, 520.0_f64));
         let cfg = dioxus::native::Config::new().with_window_attributes(attrs);
         dioxus::LaunchBuilder::custom(dioxus::native::launch_cfg)
             .with_cfg(cfg)
@@ -35,8 +35,8 @@ pub fn launch_app() {
     {
         let window = dioxus::desktop::WindowBuilder::new()
             .with_title("Pindain")
-            .with_inner_size(dioxus::desktop::LogicalSize::new(1024.0_f64, 768.0_f64))
-            .with_min_inner_size(dioxus::desktop::LogicalSize::new(520.0_f64, 520.0_f64));
+            .with_inner_size(dioxus::desktop::LogicalSize::new(1200.0_f64, 780.0_f64))
+            .with_min_inner_size(dioxus::desktop::LogicalSize::new(390.0_f64, 520.0_f64));
         let cfg = dioxus::desktop::Config::new().with_window(window);
         dioxus::LaunchBuilder::desktop()
             .with_cfg(cfg)

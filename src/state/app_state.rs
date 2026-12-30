@@ -21,10 +21,20 @@ pub enum AppRoute {
     CaptureCanvas,
     /// Split-view OCR & document enhancement studio (`resultWindow.html`).
     ResultStudio,
-    /// Folder hierarchy view (compact/mobile bottom tab).
+    /// Folder hierarchy / My Files view (`File` tab on Mobile & Web).
     Folders,
-    /// Application preferences & endpoint settings.
+    /// PDF & scan conversion tools hub (`Alat` tab on Mobile & Web/Desktop).
+    Tools,
+    /// Application preferences, profile & endpoint settings (`Saya` tab on Mobile).
     Settings,
+}
+
+/// Workspace document listing presentation on Desktop/Web.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkspaceViewMode {
+    #[default]
+    List,
+    Grid,
 }
 
 /// Responsive layout mode derived from window width or target platform.
@@ -105,6 +115,8 @@ pub struct AppState {
     pub dialog_locked: bool,
     pub ocr_session: ActiveOcrSession,
     pub search_query: String,
+    pub workspace_view_mode: WorkspaceViewMode,
+    pub selected_doc_ids: Vec<String>,
 }
 
 impl Default for AppState {
@@ -127,6 +139,8 @@ impl Default for AppState {
             dialog_locked: false,
             ocr_session: ActiveOcrSession::default(),
             search_query: String::new(),
+            workspace_view_mode: WorkspaceViewMode::List,
+            selected_doc_ids: Vec::new(),
         }
     }
 }
@@ -140,6 +154,15 @@ impl AppState {
     /// Switches UI locale cleanly.
     pub fn set_locale(&mut self, locale: LocaleId) {
         self.settings.locale = locale;
+    }
+
+    /// Toggles selection state of a document checkbox cleanly.
+    pub fn toggle_doc_selected(&mut self, doc_id: &str) {
+        if let Some(pos) = self.selected_doc_ids.iter().position(|id| id == doc_id) {
+            self.selected_doc_ids.remove(pos);
+        } else {
+            self.selected_doc_ids.push(doc_id.to_string());
+        }
     }
 
     /// Toggles desktop compact (`520px`) vs expanded (`1280px`) viewport mode.
@@ -401,7 +424,16 @@ mod tests {
 
         st.set_locale(LocaleId::IdId);
         assert_eq!(st.strings().export_pdf, "Ekspor PDF");
+        assert_eq!(st.strings().tab_home, "Beranda");
+        assert_eq!(st.strings().action_to_word, "Ke Word");
         st.set_locale(LocaleId::ZhCn);
         assert_eq!(st.strings().ocr_screenshot, "截图识字");
+
+        st.toggle_doc_selected("doc-001");
+        assert!(st.selected_doc_ids.contains(&"doc-001".to_string()));
+        st.toggle_doc_selected("doc-001");
+        assert!(!st.selected_doc_ids.contains(&"doc-001".to_string()));
+        st.navigate(AppRoute::Tools);
+        assert_eq!(st.route, AppRoute::Tools);
     }
 }

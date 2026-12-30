@@ -6,9 +6,9 @@ use dioxus::prelude::*;
 
 use crate::services::image_pipeline::PureRustImageProcessor;
 use crate::services::AppServices;
-use crate::state::{AppRoute, AppState};
+use crate::state::{AppRoute, AppState, ViewportMode};
 use crate::ui::actions;
-use crate::ui::icons::{IconCheck, IconCloseRed};
+use crate::ui::icons::{IconArrowLeft, IconCheck, IconCloseRed};
 
 /// Interactive region crop canvas with `#19BCAA` 2px selection border and `#F5F5F5` toolbar.
 #[component]
@@ -19,6 +19,9 @@ pub fn CaptureCanvasView(mut state: Signal<AppState>) -> Element {
     let has_valid_rect = sel.is_valid_selection();
     let capture_url = snapshot.ocr_session.capture_preview_url.clone();
     let capture_bytes = snapshot.ocr_session.capture_source_png.clone();
+    let strings = snapshot.strings();
+    let is_mobile =
+        cfg!(any(target_os = "android", target_os = "ios")) || snapshot.viewport == ViewportMode::Mobile;
 
     let rect_style = format!(
         "left: {:.0}px; top: {:.0}px; width: {:.0}px; height: {:.0}px;",
@@ -36,6 +39,20 @@ pub fn CaptureCanvasView(mut state: Signal<AppState>) -> Element {
     let dim_text = format!("{}*{}", sel.width.round() as u32, sel.height.round() as u32);
 
     rsx! {
+        div { style: "display:flex; flex-direction:column; width:100%; height:100%;",
+            if is_mobile {
+                div { class: "mobile-subview-header",
+                    button {
+                        class: "btn-neutral",
+                        style: "border:none; background:transparent; padding:0 6px;",
+                        onclick: move |_| state.write().navigate(AppRoute::Workspace),
+                        IconArrowLeft {}
+                        span { "{strings.back_label}" }
+                    }
+                    span { style: "font-size:15px; font-weight:700; color:#1F2329;", "{strings.ocr_screenshot}" }
+                    span {}
+                }
+            }
         div {
             class: "capture-stage",
             onmousedown: move |ev| {
@@ -109,6 +126,7 @@ pub fn CaptureCanvasView(mut state: Signal<AppState>) -> Element {
                     }
                 }
             }
+        }
         }
     }
 }

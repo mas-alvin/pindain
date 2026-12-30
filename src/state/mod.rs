@@ -3,5 +3,5 @@
 pub mod app_state;
 
 pub use app_state::{
-    ActiveOcrSession, AppRoute, AppState, ModalState, ToastBanner, ViewportMode,
+    ActiveOcrSession, AppRoute, AppState, ModalState, ToastBanner, ViewportMode, WorkspaceViewMode,
 };
