@@ -2,29 +2,69 @@
 
 use dioxus::prelude::*;
 
-/// Compact `CS` brand badge (`#202B38` dark slate tile with crisp white lettering and accent bar).
-#[component]
-pub fn IconBrandLogo() -> Element {
+fn render_brand_svg(size: &str) -> Element {
     rsx! {
         svg {
-            width: "28",
-            height: "28",
-            view_box: "0 0 28 28",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 32 32",
             fill: "none",
-            rect { x: "0", y: "0", width: "28", height: "28", rx: "6", fill: "#202B38" }
-            rect { x: "0", y: "21", width: "28", height: "2.5", fill: "#FFFFFF" }
-            text {
-                x: "14",
-                y: "15.5",
-                text_anchor: "middle",
-                fill: "#FFFFFF",
-                font_size: "12",
-                font_weight: "700",
-                font_family: "sans-serif",
-                "CS"
+            rect { x: "1", y: "1", width: "30", height: "30", rx: "7.5", fill: "#0F766E" }
+            path {
+                d: "M4.8 9.0V6.3C4.8 5.47 5.47 4.8 6.3 4.8H9.0",
+                stroke: "#5EEAD4",
+                stroke_width: "1.35",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
             }
+            path {
+                d: "M23.0 4.8H25.7C26.53 4.8 27.2 5.47 27.2 6.3V9.0",
+                stroke: "#5EEAD4",
+                stroke_width: "1.35",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+            }
+            path {
+                d: "M4.8 23.0V25.7C4.8 26.53 5.47 27.2 6.3 27.2H9.0",
+                stroke: "#5EEAD4",
+                stroke_width: "1.35",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+            }
+            path {
+                d: "M23.0 27.2H25.7C26.53 27.2 27.2 26.53 27.2 25.7V23.0",
+                stroke: "#5EEAD4",
+                stroke_width: "1.35",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+            }
+            path {
+                d: "M8.8 8.2C8.8 7.2 9.6 6.4 10.6 6.4H18.2L23.2 11.4V23.8C23.2 24.8 22.4 25.6 21.4 25.6H10.6C9.6 25.6 8.8 24.8 8.8 23.8Z",
+                fill: "#FFFFFF",
+            }
+            path {
+                d: "M18.2 6.4V10.4C18.2 10.95 18.65 11.4 19.2 11.4H23.2Z",
+                fill: "#99F6E4",
+            }
+            rect { x: "11.6", y: "9.4", width: "2.5", height: "10.2", rx: "1.25", fill: "#0F766E" }
+            rect { x: "11.6", y: "9.4", width: "8.0", height: "6.8", rx: "3.4", fill: "#0F766E" }
+            rect { x: "14.1", y: "11.3", width: "3.1", height: "3.0", rx: "1.5", fill: "#FFFFFF" }
+            rect { x: "7.0", y: "21.0", width: "18.0", height: "2.0", rx: "1.0", fill: "#FF6B4A" }
+            rect { x: "8.5", y: "21.65", width: "15.0", height: "0.7", rx: "0.35", fill: "#FFE0D6" }
         }
     }
+}
+
+/// Compact original `Pindain` brand emblem (`28x28`, `#0F766E` squircle with viewfinder corners, folded sheet `P`, and coral scan beam).
+#[component]
+pub fn IconBrandLogo() -> Element {
+    render_brand_svg("28")
+}
+
+/// Larger `56x56` Pindain brand emblem for About & Identity sections.
+#[component]
+pub fn IconBrandLogoLarge() -> Element {
+    render_brand_svg("56")
 }
 
 /// Confirm checkmark icon (`24x24`, `#19BCAA`) for capture toolbar.
@@ -227,11 +267,16 @@ pub fn HeroScannerIllustration() -> Element {
             rect { x: "136", y: "124", width: "104", height: "5", rx: "2.5", fill: "#9DB2B2" }
             rect { x: "136", y: "142", width: "92", height: "5", rx: "2.5", fill: "#9DB2B2" }
             rect { x: "198", y: "196", width: "36", height: "12", rx: "3", fill: "#19BCAA" }
-            // Topbar zoom callout card on top-right
-            rect { x: "470", y: "28", width: "164", height: "72", rx: "6", fill: "#FFFFFF", stroke: "#19BCAA", stroke_width: "1.5" }
-            rect { x: "471", y: "44", width: "162", height: "28", fill: "#156368" }
-            rect { x: "486", y: "50", width: "18", height: "16", rx: "3", fill: "#FFFFFF" }
-            text { x: "495", y: "62", text_anchor: "middle", fill: "#156368", font_size: "9", font_weight: "700", font_family: "sans-serif", "CS" }
+            // Topbar zoom callout card on top-right showing Pindain document emblem
+            rect { x: "470", y: "28", width: "164", height: "72", rx: "6", fill: "#FFFFFF", stroke: "#0F766E", stroke_width: "1.5" }
+            rect { x: "471", y: "44", width: "162", height: "28", fill: "#0F766E" }
+            rect { x: "486", y: "49", width: "18", height: "18", rx: "4", fill: "#FFFFFF" }
+            rect { x: "490", y: "52", width: "2.2", height: "8", rx: "1.1", fill: "#0F766E" }
+            rect { x: "490", y: "52", width: "6.6", height: "5.2", rx: "2.6", fill: "#0F766E" }
+            rect { x: "492.2", y: "53.6", width: "2.4", height: "2.0", rx: "1.0", fill: "#FFFFFF" }
+            rect { x: "488.5", y: "61.8", width: "13", height: "1.8", rx: "0.9", fill: "#FF6B4A" }
+            rect { x: "512", y: "54", width: "44", height: "4", rx: "2", fill: "#99F6E4" }
+            rect { x: "512", y: "61", width: "28", height: "3", rx: "1.5", fill: "#5EEAD4" }
             circle { cx: "418", cy: "108", r: "16", stroke: "#EE6E52", stroke_width: "2", stroke_dasharray: "4 3", fill: "none" }
             // Right floating image card
             rect { x: "558", y: "136", width: "68", height: "86", rx: "4", fill: "#FFFFFF", stroke: "#E5E7EB" }
@@ -268,7 +313,7 @@ pub fn PermissionGuideIllustration() -> Element {
             rect { x: "234", y: "96", width: "274", height: "42", rx: "4", fill: "#1D1F22", stroke: "#3B3F46" }
             rect { x: "248", y: "109", width: "16", height: "16", rx: "3", fill: "#19BCAA" }
             path { d: "M251 117L255 121L261 113", stroke: "#FFFFFF", stroke_width: "2", stroke_linecap: "round" }
-            text { x: "276", y: "121", fill: "#FFFFFF", font_size: "13", font_weight: "600", font_family: "sans-serif", "PindainApp (CamScanner Clean-Room)" }
+            text { x: "276", y: "121", fill: "#FFFFFF", font_size: "13", font_weight: "600", font_family: "sans-serif", "Pindain Document Scanner" }
         }
     }
 }

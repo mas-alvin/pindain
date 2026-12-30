@@ -141,7 +141,7 @@ impl LocaleStrings {
             download_complete_title: "Complete",
             save_complete_detail: "The file has been saved to the specified directory.",
             confirm: "Confirm",
-            ocr_home_tip: "Drag the picture here / click the top menu 'CS' logo or the button below to GET START!",
+            ocr_home_tip: "Drag an image here, click Screenshot OCR, or choose a paper photo below to begin!",
             ocr_drag_area: "Drag and drop the image to here",
             ocr_failed_toast: "Network service is not available, OCR failed; Please try again later!",
             notice: "Notice",

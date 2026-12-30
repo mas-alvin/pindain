@@ -4,7 +4,7 @@ default_platform = "desktop"
 asset_dir = "assets"
 
 [web.app]
-title = "Pindain - CamScanner Clean-Room"
+title = "Pindain - Smart Document Scanner"
 
 [web.watcher]
 watch_path = ["src", "assets"]

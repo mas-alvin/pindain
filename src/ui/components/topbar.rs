@@ -17,7 +17,7 @@ pub fn Topbar(mut state: Signal<AppState>) -> Element {
             div { class: "brand-title",
                 IconBrandLogo {}
                 span { "Pindain" }
-                span { class: "brand-sub", "CamScanner Clean-Room" }
+                span { class: "brand-sub", "Smart Document Scanner" }
             }
             div { class: "topbar-actions",
                 div { class: "viewport-pill-group",

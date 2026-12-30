@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 use crate::models::{ApiEndpointMap, ApiEnvironment, LocaleId};
 use crate::services::{AppServices, StorageRepository};
 use crate::state::{AppState, ModalState};
+use crate::ui::icons::IconBrandLogoLarge;
 
 /// Settings & diagnostics view.
 #[component]
@@ -27,6 +28,13 @@ pub fn SettingsView(mut state: Signal<AppState>) -> Element {
             h2 { style: "font-size:20px; color:#212121;", "{strings.nav_settings}" }
 
             div { style: "display:flex; flex-direction:column; gap:14px; max-width:640px;",
+                div { style: "padding:16px; border:1px solid #F1F1F1; border-radius:4px; background:#F5F6F7; display:flex; align-items:center; gap:14px;",
+                    IconBrandLogoLarge {}
+                    div { style: "display:flex; flex-direction:column; gap:3px;",
+                        div { style: "font-size:16px; font-weight:700; color:#212121;", "Pindain" }
+                        div { style: "font-size:13px; color:#5A5A5A;", "Smart Document Scanner — Multi-Platform Rust & Dioxus" }
+                    }
+                }
                 div { style: "padding:16px; border:1px solid #F1F1F1; border-radius:4px; display:flex; flex-direction:column; gap:8px;",
                     label { style: "font-size:14px; font-weight:600; color:#212121;", "Language / Locale" }
                     select {
