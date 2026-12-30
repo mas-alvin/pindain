@@ -1,0 +1,64 @@
+:root {
+  /* Brand & Action Colors (SPECIFICATION.md §5.1) */
+  --color-brand-primary: #19BCAA;
+  --color-brand-hover: #16A898;
+  --color-brand-soft: #E9F8F6;
+  --color-action-blue: #45A6F8;
+  --color-action-blue-hover: #2A97F0;
+  --color-danger-close: #FF5348;
+
+  /* Error & Feedback */
+  --color-error-text: #FF6F6F;
+  --color-error-bg: #FFDEDE;
+  --color-error-border: #FFC3C3;
+
+  /* Text */
+  --color-text-primary: #212121;
+  --color-text-secondary: #5A5A5A;
+  --color-text-toolbar: #343434;
+
+  /* Surfaces & Borders */
+  --color-border-neutral: #CCCCCC;
+  --color-bg-surface: #FFFFFF;
+  --color-bg-canvas: #F5F6F7;
+  --color-bg-toolbar: #F5F5F5;
+  --color-bg-hover-subtle: #F4F4F4;
+  --color-bg-track: #F1F1F1;
+
+  /* Overlays & Shadows */
+  --color-overlay-scrim: rgba(0, 0, 0, 0.4);
+  --color-toast-dark: rgba(0, 0, 0, 0.8);
+  --color-size-badge: rgba(40, 40, 40, 0.8);
+  --color-drag-bg: rgba(175, 175, 175, 0.1);
+  --shadow-card-preview: 0 0 16px 0 rgba(0, 0, 0, 0.16);
+  --shadow-toolbar: 0 0 20px rgba(0, 0, 0, 0.4);
+  --shadow-error-toast: 0 2px 6px 0 rgba(254, 53, 53, 0.12);
+  --shadow-modal: 0 12px 36px rgba(0, 0, 0, 0.18);
+
+  /* Typography */
+  --font-sans: "PingFangSC-Regular", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", sans-serif;
+  --font-mono: Arial, Consolas, monospace, sans-serif;
+
+  /* Radii */
+  --radius-control: 2px;
+  --radius-overlay: 4px;
+  --radius-progress: 5px;
+}
+
+@keyframes show {
+  0% {
+    left: -30%;
+  }
+  100% {
+    left: 100%;
+  }
+}
+
+@keyframes spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}

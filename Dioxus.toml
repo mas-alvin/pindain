@@ -1,0 +1,14 @@
+[application]
+name = "PindainApp"
+default_platform = "desktop"
+asset_dir = "assets"
+
+[web.app]
+title = "Pindain - CamScanner Clean-Room"
+
+[web.watcher]
+watch_path = ["src", "assets"]
+
+[bundle]
+identifier = "id.pindain.app"
+publisher = "Pindain"

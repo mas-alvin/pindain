@@ -1,0 +1,67 @@
+[package]
+name = "pindain_app"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Clean-room multi-platform Rust/Dioxus reimplementation of CamScanner Desktop (Linux, Windows, macOS, Android, iOS)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "pindain_app"
+crate-type = ["rlib", "cdylib", "staticlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pindain-app"
+path = "src/main.rs"
+
+[features]
+default = ["native-desktop"]
+# Pure-Rust native renderer (Blitz + Vello) — zero WebKitGTK dependency on Linux
+native-desktop = ["dioxus/native", "dep:rfd", "dep:arboard"]
+# OS WebView renderer (WebKitGTK on Linux, WebView2 on Windows, WKWebView on macOS)
+webview-desktop = ["dioxus/desktop", "dep:rfd", "dep:arboard"]
+# Mobile WebView renderer (Android + iOS)
+mobile = ["dioxus/mobile"]
+
+[dependencies]
+dioxus = { version = "0.7.3", default-features = false, features = [
+    "macro",
+    "html",
+    "signals",
+    "hooks",
+    "asset",
+    "document",
+    "launch",
+    "logger",
+    "cli-config",
+] }
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "modern_sqlite"] }
+image = { version = "=0.25.6", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
+imageproc = { version = "0.25.0", default-features = false }
+lopdf = "0.48.0"
+reqwest = { version = "0.13.6", default-features = false, features = ["rustls", "charset", "http2", "json", "form", "query"] }
+thiserror = "2.0.27"
+anyhow = "1.0.105"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+directories = "6.0.0"
+bitflags = { version = "2.13.3", features = ["serde"] }
+base64 = "0.23.1"
+uuid = { version = "1.30.0", features = ["v4"] }
+chrono = { version = "0.4.46", features = ["serde"] }
+
+# Desktop-only OS integrations (dialogs & clipboard)
+rfd = { version = "0.18.0", optional = true }
+arboard = { version = "3.7.0", optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
