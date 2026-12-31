@@ -207,24 +207,26 @@ pub fn ResultStudioView(mut state: Signal<AppState>) -> Element {
                         }
                     }
                 } else {
-                    if let Some(ref preview_url) = session.preview_data_url {
-                        img {
-                            src: "{preview_url}",
-                            style: "max-width:calc(100% - 28px); max-height:calc(100% - 88px); min-height:0; object-fit:contain; box-shadow:0 0 16px 0 rgba(0, 0, 0, 0.16); background:#FFFFFF;"
-                        }
-                    } else if session.is_loading {
-                        div { class: "result-preview-card", style: "align-items:center; text-align:center; padding:28px;",
-                            IconOcrLoader {}
-                            div { style: "font-size:13px; font-weight:600; color:#212121;", "Scanning paper borders & enhancing..." }
-                        }
-                    } else {
-                        div { class: "result-preview-card",
-                            div { style: "font-size:13px; font-weight:600; color:#212121;", "No page loaded yet" }
-                            p { style: "font-size:12px; color:#5A5A5A;", "Import a local image or capture a screen region to inspect and enhance it here." }
+                    div { style: "flex:1; min-height:0; width:100%; display:flex; align-items:center; justify-content:center; overflow:hidden;",
+                        if let Some(ref preview_url) = session.preview_data_url {
+                            img {
+                                src: "{preview_url}",
+                                style: "max-width:100%; max-height:100%; object-fit:contain; box-shadow:0 0 16px 0 rgba(0, 0, 0, 0.16); background:#FFFFFF;"
+                            }
+                        } else if session.is_loading {
+                            div { class: "result-preview-card", style: "align-items:center; text-align:center; padding:28px;",
+                                IconOcrLoader {}
+                                div { style: "font-size:13px; font-weight:600; color:#212121;", "Scanning paper borders & enhancing..." }
+                            }
+                        } else {
+                            div { class: "result-preview-card",
+                                div { style: "font-size:13px; font-weight:600; color:#212121;", "No page loaded yet" }
+                                p { style: "font-size:12px; color:#5A5A5A;", "Import a local image or capture a screen region to inspect and enhance it here." }
+                            }
                         }
                     }
 
-                    div { class: "result-left-controls", style: "gap:5px; padding:2px 0; flex-shrink:0;",
+                    div { class: "result-left-controls", style: "gap:6px; padding:2px 0; flex-shrink:0;",
                         button {
                             class: "btn-neutral",
                             onclick: move |_| {
@@ -290,7 +292,7 @@ pub fn ResultStudioView(mut state: Signal<AppState>) -> Element {
                 }
 
                 div { class: "result-footer",
-                    div { style: "display:flex; gap:8px;",
+                    div { style: "display:flex; align-items:center; gap:8px;",
                         button {
                             class: "btn-outline",
                             onclick: move |_| {

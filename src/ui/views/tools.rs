@@ -140,7 +140,9 @@ pub fn ToolsView(mut state: Signal<AppState>) -> Element {
     let services = use_context::<Arc<AppServices>>();
     let snapshot = state.read().clone();
     let strings = snapshot.strings();
-    let is_mobile = snapshot.viewport == crate::state::ViewportMode::Mobile;
+    let is_mobile =
+        cfg!(any(target_os = "android", target_os = "ios"))
+            || snapshot.viewport == crate::state::ViewportMode::Mobile;
 
     let svc_scan = services.clone();
     let svc_ocr = services.clone();

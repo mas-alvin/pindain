@@ -206,7 +206,7 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                                 div { class: "progress-center",
                                     p { class: "dl-status", "{strings.download_ready}" }
                                     button {
-                                        class: "btn-neutral",
+                                        class: "dl-ok-btn",
                                         onclick: move |_| state.write().close_modal(),
                                         "{strings.dialog_cancel}"
                                     }
@@ -232,7 +232,7 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                                     if let Some(ref tp) = target_path {
                                         p { style: "font-size:12px; color:#5A5A5A; word-break:break-all;", "{tp}" }
                                     }
-                                    div { style: "display:flex; gap:10px;",
+                                    div { class: "dl-actions-row",
                                         button {
                                             class: "dl-open-folder",
                                             onclick: move |_| {
@@ -244,8 +244,7 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                                             "{strings.open_directory}"
                                         }
                                         button {
-                                            class: "btn-neutral",
-                                            style: "height:44px;",
+                                            class: "dl-ok-btn",
                                             onclick: move |_| state.write().close_modal(),
                                             "{strings.dialog_confirm}"
                                         }
@@ -260,7 +259,7 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                                         p { style: "font-size:12px; color:#FF6F6F;", "{err_msg}" }
                                     }
                                     button {
-                                        class: "btn-neutral",
+                                        class: "dl-ok-btn",
                                         onclick: move |_| state.write().close_modal(),
                                         "{strings.dialog_confirm}"
                                     }
