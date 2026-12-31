@@ -5640,6 +5640,7 @@ dependencies = [
  "image",
  "imageproc",
  "lopdf",
+ "rayon",
  "reqwest 0.13.6",
  "rfd 0.18.0",
  "rusqlite",

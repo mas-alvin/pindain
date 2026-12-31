@@ -11,7 +11,7 @@ use crate::models::{AppError, AppResult};
 const A4_WIDTH_PT: f64 = 595.0;
 const A4_HEIGHT_PT: f64 = 842.0;
 const PAGE_MARGIN_PT: f64 = 24.0;
-const DEFAULT_PDF_JPEG_QUALITY: u8 = 88;
+const DEFAULT_PDF_JPEG_QUALITY: u8 = 94;
 
 /// Contract for exporting scanned document pages into multi-page PDF documents.
 pub trait PdfExporter: Send + Sync {
@@ -85,19 +85,30 @@ impl PdfExporter for LopdfExporter {
 
         for image_bytes in page_images {
             let decoded = image::load_from_memory(image_bytes)?;
-            let rgb = decoded.to_rgb8();
-            let (img_w, img_h) = rgb.dimensions();
-
+            let is_luma = matches!(
+                decoded,
+                image::DynamicImage::ImageLuma8(_) | image::DynamicImage::ImageLumaA8(_)
+            );
             let mut jpeg_buf = Vec::new();
             let mut enc = JpegEncoder::new_with_quality(&mut jpeg_buf, DEFAULT_PDF_JPEG_QUALITY);
-            enc.encode(rgb.as_raw(), img_w, img_h, image::ExtendedColorType::Rgb8)?;
+            let (img_w, img_h, color_space) = if is_luma {
+                let luma = decoded.to_luma8();
+                let (w, h) = luma.dimensions();
+                enc.encode(luma.as_raw(), w, h, image::ExtendedColorType::L8)?;
+                (w, h, b"DeviceGray".as_slice())
+            } else {
+                let rgb = decoded.to_rgb8();
+                let (w, h) = rgb.dimensions();
+                enc.encode(rgb.as_raw(), w, h, image::ExtendedColorType::Rgb8)?;
+                (w, h, b"DeviceRGB".as_slice())
+            };
 
             let mut img_dict = Dictionary::new();
             img_dict.set("Type", Object::Name(b"XObject".to_vec()));
             img_dict.set("Subtype", Object::Name(b"Image".to_vec()));
             img_dict.set("Width", Object::Integer(i64::from(img_w)));
             img_dict.set("Height", Object::Integer(i64::from(img_h)));
-            img_dict.set("ColorSpace", Object::Name(b"DeviceRGB".to_vec()));
+            img_dict.set("ColorSpace", Object::Name(color_space.to_vec()));
             img_dict.set("BitsPerComponent", Object::Integer(8));
             img_dict.set("Filter", Object::Name(b"DCTDecode".to_vec()));
 

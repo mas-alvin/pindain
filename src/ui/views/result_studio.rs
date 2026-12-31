@@ -78,6 +78,7 @@ pub fn ResultStudioView(mut state: Signal<AppState>) -> Element {
 
     let svc_rot = services.clone();
     let svc_orig = services.clone();
+    let svc_crisp = services.clone();
     let svc_enh = services.clone();
     let svc_magic = services.clone();
     let svc_bw = services.clone();
@@ -243,6 +244,11 @@ pub fn ResultStudioView(mut state: Signal<AppState>) -> Element {
                             class: if current_filter == FilterPreset::Original { "btn-primary" } else { "btn-neutral" },
                             onclick: move |_| actions::apply_studio_transform(svc_orig.clone(), state, current_rot, FilterPreset::Original),
                             "Original"
+                        }
+                        button {
+                            class: if current_filter == FilterPreset::CamScannerCrisp { "btn-primary" } else { "btn-neutral" },
+                            onclick: move |_| actions::apply_studio_transform(svc_crisp.clone(), state, current_rot, FilterPreset::CamScannerCrisp),
+                            "Crisp Gray"
                         }
                         button {
                             class: if current_filter == FilterPreset::AutoEnhance { "btn-primary" } else { "btn-neutral" },

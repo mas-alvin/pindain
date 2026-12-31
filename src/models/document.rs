@@ -18,6 +18,7 @@ pub const ROOT_FOLDER_ID: &str = "root";
 pub enum FilterPreset {
     #[default]
     Original,
+    CamScannerCrisp,
     AutoEnhance,
     MagicColor,
     Grayscale,
@@ -29,6 +30,7 @@ impl FilterPreset {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Original => "original",
+            Self::CamScannerCrisp => "camscanner_crisp",
             Self::AutoEnhance => "auto_enhance",
             Self::MagicColor => "magic_color",
             Self::Grayscale => "grayscale",
@@ -39,6 +41,7 @@ impl FilterPreset {
     /// Parses a persisted string tag safely.
     pub fn from_str_lossy(value: &str) -> Self {
         match value {
+            "camscanner_crisp" => Self::CamScannerCrisp,
             "auto_enhance" => Self::AutoEnhance,
             "magic_color" => Self::MagicColor,
             "grayscale" => Self::Grayscale,

@@ -181,6 +181,7 @@ async fn end_to_end_scan_ocr_transform_pdf_and_restart_persistence() -> AppResul
     // 5. Enhance page across every filter preset & verify 90-degree rotation
     for preset in [
         FilterPreset::Original,
+        FilterPreset::CamScannerCrisp,
         FilterPreset::AutoEnhance,
         FilterPreset::MagicColor,
         FilterPreset::Grayscale,
@@ -385,7 +386,7 @@ async fn auto_crop_shadowed_notebook_import_and_format_matched_exports() -> AppR
     DynamicImage::ImageRgb8(photo).save(&photo_path)?;
 
     let (doc, page, scan_bytes) = services.import_image_file(&photo_path, ROOT_FOLDER_ID)?;
-    assert_eq!(page.filter_mode, FilterPreset::MagicColor);
+    assert_eq!(page.filter_mode, FilterPreset::CamScannerCrisp);
     assert!(!PureRustImageProcessor::is_full_frame_quad(&page.crop_quad));
 
     let scan_rgb = image::load_from_memory(&scan_bytes)?.to_rgb8();

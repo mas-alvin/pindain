@@ -30,6 +30,8 @@ use crate::models::{
     AppError, AppResult, FilterPreset, NormalizedPoint, QuadPoints, SelectionRect,
     SupportedImageFormat,
 };
+pub use crate::services::scan_enhance::{ScanEnhanceConfig, ScanPreset};
+use crate::services::scan_enhance::enhance_scan_with_config;
 
 /// Contract for image loading, paper boundary detection, perspective warp, enhancement, and encoding.
 pub trait ImageProcessor: Send + Sync {
@@ -92,17 +94,26 @@ struct QuadCandidate {
 }
 
 impl PureRustImageProcessor {
-    /// Encodes a `DynamicImage` into fast-compressed PNG bytes cleanly.
+    /// Encodes a `DynamicImage` into fast-compressed lossless PNG bytes (`L8` for grayscale, `Rgb8` for color).
     pub fn encode_png(img: &DynamicImage) -> AppResult<Vec<u8>> {
-        let rgb = img.to_rgb8();
-        let (w, h) = rgb.dimensions();
         let mut cursor = Cursor::new(Vec::new());
         let enc = PngEncoder::new_with_quality(
             &mut cursor,
             CompressionType::Fast,
             PngFilterType::Sub,
         );
-        enc.write_image(rgb.as_raw(), w, h, ExtendedColorType::Rgb8)?;
+        if matches!(
+            img,
+            DynamicImage::ImageLuma8(_) | DynamicImage::ImageLumaA8(_)
+        ) {
+            let luma = img.to_luma8();
+            let (w, h) = luma.dimensions();
+            enc.write_image(luma.as_raw(), w, h, ExtendedColorType::L8)?;
+        } else {
+            let rgb = img.to_rgb8();
+            let (w, h) = rgb.dimensions();
+            enc.write_image(rgb.as_raw(), w, h, ExtendedColorType::Rgb8)?;
+        }
         Ok(cursor.into_inner())
     }
 
@@ -329,335 +340,12 @@ impl PureRustImageProcessor {
         ImageBuffer::from_raw(w_u, h_u, unpadded).unwrap_or_else(|| gray.clone())
     }
 
-    fn box_blur_plane(plane: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
-        if w == 0 || h == 0 || radius == 0 {
-            return plane.to_vec();
-        }
-        let mut horiz = vec![0u8; w * h];
-        let mut row_prefix = vec![0u32; w + 1];
-        for y in 0..h {
-            row_prefix[0] = 0;
-            let row = &plane[y * w..(y + 1) * w];
-            for x in 0..w {
-                row_prefix[x + 1] = row_prefix[x] + u32::from(row[x]);
-            }
-            for x in 0..w {
-                let lo = x.saturating_sub(radius);
-                let hi = (x + radius + 1).min(w);
-                let count = (hi - lo).max(1) as u32;
-                horiz[y * w + x] = ((row_prefix[hi] - row_prefix[lo]) / count) as u8;
-            }
-        }
-
-        let mut out = vec![0u8; w * h];
-        let mut col_prefix = vec![0u32; h + 1];
-        for x in 0..w {
-            col_prefix[0] = 0;
-            for y in 0..h {
-                col_prefix[y + 1] = col_prefix[y] + u32::from(horiz[y * w + x]);
-            }
-            for y in 0..h {
-                let lo = y.saturating_sub(radius);
-                let hi = (y + radius + 1).min(h);
-                let count = (hi - lo).max(1) as u32;
-                out[y * w + x] = ((col_prefix[hi] - col_prefix[lo]) / count) as u8;
-            }
-        }
-        out
-    }
-
-    /// Computes smooth local paper background `(bg_r, bg_g, bg_b)` in `O(W*H)` via block-max proxy + morph max + double box blur.
-    fn estimate_local_paper_background(rgb: &RgbImage) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        let (w_u, h_u) = rgb.dimensions();
-        let w = w_u as usize;
-        let h = h_u as usize;
-
-        let max_dim = w.max(h);
-        let max_work = 960_usize;
-        let block = if max_dim > max_work {
-            max_dim.div_ceil(max_work)
-        } else {
-            1
-        };
-        let pw = (w / block).max(16).min(w.max(1));
-        let ph = (h / block).max(16).min(h.max(1));
-
-        let mut pr = vec![0u8; pw * ph];
-        let mut pg = vec![0u8; pw * ph];
-        let mut pb = vec![0u8; pw * ph];
-        let raw = rgb.as_raw();
-
-        for py in 0..ph {
-            let y0 = (py * h) / ph;
-            let y1 = (((py + 1) * h) / ph).max(y0 + 1).min(h);
-            for px in 0..pw {
-                let x0 = (px * w) / pw;
-                let x1 = (((px + 1) * w) / pw).max(x0 + 1).min(w);
-                let mut mr = 0u8;
-                let mut mg = 0u8;
-                let mut mb = 0u8;
-                for sy in y0..y1 {
-                    let row_off = sy * w * 3;
-                    for sx in x0..x1 {
-                        let idx = row_off + sx * 3;
-                        mr = mr.max(raw[idx]);
-                        mg = mg.max(raw[idx + 1]);
-                        mb = mb.max(raw[idx + 2]);
-                    }
-                }
-                let p_idx = py * pw + px;
-                pr[p_idx] = mr;
-                pg[p_idx] = mg;
-                pb[p_idx] = mb;
-            }
-        }
-
-        // Tight morphological closing (dilate -> erode) erases ink strokes cleanly while tracking
-        // curved page shadow ramps accurately without uphill smearing.
-        let r_morph = ((pw.min(ph) as f32) * 0.015).round().clamp(5.0, 12.0) as usize;
-        let r_blur = 2_usize;
-
-        let smooth_channel = |plane: Vec<u8>| -> Vec<u8> {
-            let max_p = Self::morph_filter_plane(&plane, pw, ph, r_morph, true);
-            let closed_p = Self::morph_filter_plane(&max_p, pw, ph, r_morph, false);
-            Self::box_blur_plane(&closed_p, pw, ph, r_blur)
-        };
-
-        let br_p = smooth_channel(pr);
-        let bg_p = smooth_channel(pg);
-        let bb_p = smooth_channel(pb);
-
-        let mut out_r = vec![255.0_f32; w * h];
-        let mut out_g = vec![255.0_f32; w * h];
-        let mut out_b = vec![255.0_f32; w * h];
-
-        for y in 0..h {
-            let fy = if h > 1 {
-                (y as f32) * ((ph - 1) as f32) / ((h - 1) as f32)
-            } else {
-                0.0
-            };
-            let y0 = (fy.floor() as usize).min(ph - 1);
-            let y1 = (y0 + 1).min(ph - 1);
-            let wy = fy - (y0 as f32);
-
-            for x in 0..w {
-                let fx = if w > 1 {
-                    (x as f32) * ((pw - 1) as f32) / ((w - 1) as f32)
-                } else {
-                    0.0
-                };
-                let x0 = (fx.floor() as usize).min(pw - 1);
-                let x1 = (x0 + 1).min(pw - 1);
-                let wx = fx - (x0 as f32);
-
-                let i00 = y0 * pw + x0;
-                let i10 = y0 * pw + x1;
-                let i01 = y1 * pw + x0;
-                let i11 = y1 * pw + x1;
-
-                let sample = |arr: &[u8]| -> f32 {
-                    let top = f32::from(arr[i00]) * (1.0 - wx) + f32::from(arr[i10]) * wx;
-                    let bot = f32::from(arr[i01]) * (1.0 - wx) + f32::from(arr[i11]) * wx;
-                    top * (1.0 - wy) + bot * wy
-                };
-
-                let dst_idx = y * w + x;
-                out_r[dst_idx] = sample(&br_p);
-                out_g[dst_idx] = sample(&bg_p);
-                out_b[dst_idx] = sample(&bb_p);
-            }
-        }
-
-        (out_r, out_g, out_b)
-    }
-
     fn apply_filter(img: DynamicImage, filter: FilterPreset) -> DynamicImage {
         if filter == FilterPreset::Original {
             return img;
         }
-
-        let rgb = img.to_rgb8();
-        let (w_u, h_u) = rgb.dimensions();
-        let w = w_u as usize;
-        let h = h_u as usize;
-        let (bg_r, bg_g, bg_b) = Self::estimate_local_paper_background(&rgb);
-        let src = rgb.as_raw();
-        let total = w * h;
-
-        let mut div_rgb = vec![0.0_f32; total * 3];
-        let mut y_div_map = vec![0.0_f32; total];
-        let mut y_div_u8 = vec![0u8; total];
-
-        for i in 0..total {
-            let idx = i * 3;
-            let sr = f32::from(src[idx]);
-            let sg = f32::from(src[idx + 1]);
-            let sb = f32::from(src[idx + 2]);
-
-            // Illumination division: lower floor to 24.0 so curled/shaded paper margins brighten to white cleanly.
-            let dr = ((sr * 255.0) / bg_r[i].max(24.0)).clamp(0.0, 255.0);
-            let dg = ((sg * 255.0) / bg_g[i].max(24.0)).clamp(0.0, 255.0);
-            let db = ((sb * 255.0) / bg_b[i].max(24.0)).clamp(0.0, 255.0);
-            div_rgb[idx] = dr;
-            div_rgb[idx + 1] = dg;
-            div_rgb[idx + 2] = db;
-            let yd = 0.299 * dr + 0.587 * dg + 0.114 * db;
-            y_div_map[i] = yd;
-            y_div_u8[i] = yd.round().clamp(0.0, 255.0) as u8;
-        }
-
-        // Wide neighborhood paper average (~0.7% of long edge) captures multi-pixel dark stroke dips
-        // (ruled lines, printed "No./Date:", checkbox edges) that a 3x3 high-pass alone misses.
-        let smooth_r = ((w.max(h) as f32) * 0.007).round().clamp(4.0, 14.0) as usize;
-        let y_smooth_u8 = Self::box_blur_plane(&y_div_u8, w, h, smooth_r);
-
-        // 3x3 Gaussian-weighted local mean for crisp fine high-pass edge definition.
-        let mut y_blur_map = vec![0.0_f32; total];
-        for y in 0..h {
-            let ym1 = y.saturating_sub(1);
-            let yp1 = (y + 1).min(h - 1);
-            for x in 0..w {
-                let xm1 = x.saturating_sub(1);
-                let xp1 = (x + 1).min(w - 1);
-                let sum = y_div_map[ym1 * w + xm1]
-                    + 2.0 * y_div_map[ym1 * w + x]
-                    + y_div_map[ym1 * w + xp1]
-                    + 2.0 * y_div_map[y * w + xm1]
-                    + 4.0 * y_div_map[y * w + x]
-                    + 2.0 * y_div_map[y * w + xp1]
-                    + y_div_map[yp1 * w + xm1]
-                    + 2.0 * y_div_map[yp1 * w + x]
-                    + y_div_map[yp1 * w + xp1];
-                y_blur_map[y * w + x] = sum / 16.0;
-            }
-        }
-
-        let mut out = vec![0u8; total * 3];
-
-        let border_px = if w.max(h) >= 800 {
-            ((w.min(h) as f32) * 0.0045).round().clamp(3.0, 8.0) as usize
-        } else {
-            0
-        };
-
-        for y in 0..h {
-            for x in 0..w {
-                let i = y * w + x;
-                let idx = i * 3;
-                let sr = f32::from(src[idx]);
-                let sg = f32::from(src[idx + 1]);
-                let sb = f32::from(src[idx + 2]);
-                let dr = div_rgb[idx];
-                let dg = div_rgb[idx + 1];
-                let db = div_rgb[idx + 2];
-                let y_div = y_div_map[i];
-                let y_blur = y_blur_map[i];
-                let y_smooth = f32::from(y_smooth_u8[i]);
-                let bg_luma = 0.299 * bg_r[i] + 0.587 * bg_g[i] + 0.114 * bg_b[i];
-
-                let dist_edge = x
-                    .min(w.saturating_sub(1 + x))
-                    .min(y)
-                    .min(h.saturating_sub(1 + y));
-                let edge_ramp = if border_px > 0 && dist_edge < border_px * 2 {
-                    (dist_edge as f32) / ((border_px * 2) as f32)
-                } else {
-                    1.0
-                };
-
-                // Attenuate micro-sharpening inside deep shadows, and apply local-dip stroke recovery
-                // selectively to lighter thin strokes so cursive loops ('e','a',logos) stay open & crisp.
-                let sharp_gain = 0.65 * ((bg_luma - 32.0) / 110.0).clamp(0.25, 1.0) * edge_ramp;
-                let local_dip = (y_smooth - y_div).max(0.0);
-                let thin_stroke_weight = ((y_div - 95.0) / 110.0).clamp(0.25, 1.0) * edge_ramp;
-                let fine_detail = (y_div - y_blur).clamp(-35.0, 25.0);
-                let effective = (y_div
-                    - local_dip * (0.72 * thin_stroke_weight)
-                    + fine_detail * sharp_gain)
-                    .clamp(0.0, 255.0);
-
-                // Cleanly dissolve 3-7px dark paper/desk/spine crease hairlines touching the extreme outer frame.
-                let is_outer_fringe = border_px > 0
-                    && (dist_edge < border_px.min(4)
-                        || (dist_edge < border_px && (bg_luma < 192.0 || y_div >= 105.0)));
-                let is_clean_paper = is_outer_fringe
-                    || (effective >= 210.0 && local_dip < 14.0)
-                    || (y_div >= 218.0 && local_dip < 11.0)
-                    || (y_div >= 234.0 && local_dip < 14.5);
-
-                match filter {
-                    FilterPreset::Original => {}
-                    FilterPreset::Grayscale => {
-                        let y_sharp = (y_div + sharp_gain * fine_detail).clamp(0.0, 255.0);
-                        let g = (((y_sharp - 26.0) / (232.0 - 26.0))
-                            .clamp(0.0, 1.0)
-                            .powf(1.35)
-                            * 255.0)
-                            .round()
-                            .clamp(0.0, 255.0) as u8;
-                        out[idx] = g;
-                        out[idx + 1] = g;
-                        out[idx + 2] = g;
-                    }
-                    FilterPreset::BlackAndWhite => {
-                        // Crisp monochrome scan with open glyph interiors and spotless white paper.
-                        let bw = if is_clean_paper {
-                            255
-                        } else {
-                            let norm = ((effective - 86.0) / (205.0 - 86.0)).clamp(0.0, 1.0);
-                            (norm.powf(2.25) * 255.0).round().clamp(0.0, 255.0) as u8
-                        };
-                        out[idx] = bw;
-                        out[idx + 1] = bw;
-                        out[idx + 2] = bw;
-                    }
-                    FilterPreset::AutoEnhance => {
-                        // Shadow-free natural document enhancement keeping smooth tone transitions.
-                        if is_clean_paper {
-                            out[idx] = 255;
-                            out[idx + 1] = 255;
-                            out[idx + 2] = 255;
-                        } else {
-                            let norm = ((effective - 56.0) / (212.0 - 56.0)).clamp(0.0, 1.0);
-                            let target_y = norm.powf(1.70) * 255.0;
-                            let delta = target_y - y_div;
-                            out[idx] = ((dr * 0.90 + sr * 0.10) + delta * 0.90)
-                                .round()
-                                .clamp(0.0, 255.0) as u8;
-                            out[idx + 1] = ((dg * 0.90 + sg * 0.10) + delta * 0.90)
-                                .round()
-                                .clamp(0.0, 255.0) as u8;
-                            out[idx + 2] = ((db * 0.90 + sb * 0.10) + delta * 0.90)
-                                .round()
-                                .clamp(0.0, 255.0) as u8;
-                        }
-                    }
-                    FilterPreset::MagicColor => {
-                        // CamScanner Magic Color parity: #FFFFFF paper, open sharp ink, solid thin lines & colors.
-                        if is_clean_paper {
-                            out[idx] = 255;
-                            out[idx + 1] = 255;
-                            out[idx + 2] = 255;
-                        } else {
-                            let norm = ((effective - 80.0) / (207.0 - 80.0)).clamp(0.0, 1.0);
-                            let mapped = norm.powf(2.15);
-                            let target_y = mapped * 255.0;
-                            let sat = 1.15 * (1.0 - mapped).clamp(0.0, 1.0);
-                            let rr = (target_y + (dr - y_div) * sat).round().clamp(0.0, 255.0) as u8;
-                            let gg = (target_y + (dg - y_div) * sat).round().clamp(0.0, 255.0) as u8;
-                            let bb = (target_y + (db - y_div) * sat).round().clamp(0.0, 255.0) as u8;
-                            out[idx] = rr;
-                            out[idx + 1] = gg;
-                            out[idx + 2] = bb;
-                        }
-                    }
-                }
-            }
-        }
-
-        let buf = RgbImage::from_raw(w_u, h_u, out).unwrap_or(rgb);
-        DynamicImage::ImageRgb8(buf)
+        let cfg = ScanEnhanceConfig::from_filter_preset(filter);
+        enhance_scan_with_config(img, &cfg)
     }
 
     fn intersect_lines(
@@ -1496,12 +1184,13 @@ impl PureRustImageProcessor {
             bottom_left: norm(chosen.corners[3]),
         };
 
-        // Shave a subtle ~1.0% inset on interior-detected edges so dark desk/book-spine fringes vanish cleanly.
-        let inset = 0.0105_f32;
-        if quad.top_left.x > 0.008 {
+        // Shave a subtle inset on detected desk borders, while guarding tight left/right page margins (< 2.5%)
+        // so left checkbox columns or close-up margins never clip closer toward the edge.
+        let inset = 0.0085_f32;
+        if quad.top_left.x > 0.025 {
             quad.top_left.x = (quad.top_left.x + inset).min(0.45);
         }
-        if quad.bottom_left.x > 0.008 {
+        if quad.bottom_left.x > 0.025 {
             quad.bottom_left.x = (quad.bottom_left.x + inset).min(0.45);
         }
         if quad.top_right.x < 0.992 {
@@ -1593,6 +1282,20 @@ impl PureRustImageProcessor {
         img.resize_exact(new_w, new_h, FilterType::CatmullRom)
     }
 
+    /// Runs warp + rotation + clarity upscale + custom `ScanEnhanceConfig` completely in-memory.
+    pub fn enhance_dynamic_image_with_config(
+        &self,
+        img: &DynamicImage,
+        rotation_deg: u16,
+        quad: &QuadPoints,
+        config: &ScanEnhanceConfig,
+    ) -> AppResult<DynamicImage> {
+        let warped = self.warp_dynamic_image(img, quad)?;
+        let rotated = Self::apply_rotation(warped, rotation_deg);
+        let prepared = Self::upscale_for_scan_clarity(rotated);
+        Ok(enhance_scan_with_config(prepared, config))
+    }
+
     /// Runs warp + rotation + scan filter completely in-memory with zero intermediate PNG encode/decode overhead.
     pub fn enhance_dynamic_image_with_quad(
         &self,
@@ -1681,11 +1384,20 @@ impl ImageProcessor for PureRustImageProcessor {
 
     fn encode_jpeg(&self, image_bytes: &[u8], quality: u8) -> AppResult<Vec<u8>> {
         let img = image::load_from_memory(image_bytes)?;
-        let rgb = img.to_rgb8();
-        let (w, h) = rgb.dimensions();
         let mut out = Vec::new();
         let mut enc = JpegEncoder::new_with_quality(&mut out, quality.clamp(10, 100));
-        enc.encode(rgb.as_raw(), w, h, image::ExtendedColorType::Rgb8)?;
+        if matches!(
+            img,
+            DynamicImage::ImageLuma8(_) | DynamicImage::ImageLumaA8(_)
+        ) {
+            let luma = img.to_luma8();
+            let (w, h) = luma.dimensions();
+            enc.encode(luma.as_raw(), w, h, ExtendedColorType::L8)?;
+        } else {
+            let rgb = img.to_rgb8();
+            let (w, h) = rgb.dimensions();
+            enc.encode(rgb.as_raw(), w, h, ExtendedColorType::Rgb8)?;
+        }
         Ok(out)
     }
 
@@ -1751,6 +1463,7 @@ mod tests {
 
         for filter in [
             FilterPreset::Original,
+            FilterPreset::CamScannerCrisp,
             FilterPreset::AutoEnhance,
             FilterPreset::MagicColor,
             FilterPreset::Grayscale,
