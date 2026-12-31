@@ -390,7 +390,9 @@ async fn auto_crop_shadowed_notebook_import_and_format_matched_exports() -> AppR
 
     let scan_rgb = image::load_from_memory(&scan_bytes)?.to_rgb8();
     let (sw, sh) = scan_rgb.dimensions();
-    assert!(sw < w && sh < h);
+    assert!(sw > sh && sw >= 1000 && sh >= 650);
+    assert!(page.crop_quad.top_left.x > 0.04 && page.crop_quad.top_right.x < 0.96);
+    assert!(page.crop_quad.top_left.y > 0.04 && page.crop_quad.bottom_left.y < 0.96);
     let white_ratio = scan_rgb
         .pixels()
         .filter(|p| p[0] >= 248 && p[1] >= 248 && p[2] >= 248)

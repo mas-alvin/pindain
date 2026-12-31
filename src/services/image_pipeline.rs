@@ -487,6 +487,7 @@ impl PureRustImageProcessor {
 
         let mut div_rgb = vec![0.0_f32; total * 3];
         let mut y_div_map = vec![0.0_f32; total];
+        let mut y_div_u8 = vec![0u8; total];
 
         for i in 0..total {
             let idx = i * 3;
@@ -501,10 +502,17 @@ impl PureRustImageProcessor {
             div_rgb[idx] = dr;
             div_rgb[idx + 1] = dg;
             div_rgb[idx + 2] = db;
-            y_div_map[i] = 0.299 * dr + 0.587 * dg + 0.114 * db;
+            let yd = 0.299 * dr + 0.587 * dg + 0.114 * db;
+            y_div_map[i] = yd;
+            y_div_u8[i] = yd.round().clamp(0.0, 255.0) as u8;
         }
 
-        // 3x3 Gaussian-weighted local mean for crisp high-pass stroke & ruled-line sharpening.
+        // Wide neighborhood paper average (~0.7% of long edge) captures multi-pixel dark stroke dips
+        // (ruled lines, printed "No./Date:", checkbox edges) that a 3x3 high-pass alone misses.
+        let smooth_r = ((w.max(h) as f32) * 0.007).round().clamp(4.0, 14.0) as usize;
+        let y_smooth_u8 = Self::box_blur_plane(&y_div_u8, w, h, smooth_r);
+
+        // 3x3 Gaussian-weighted local mean for crisp fine high-pass edge definition.
         let mut y_blur_map = vec![0.0_f32; total];
         for y in 0..h {
             let ym1 = y.saturating_sub(1);
@@ -527,79 +535,122 @@ impl PureRustImageProcessor {
 
         let mut out = vec![0u8; total * 3];
 
-        for i in 0..total {
-            let idx = i * 3;
-            let sr = f32::from(src[idx]);
-            let sg = f32::from(src[idx + 1]);
-            let sb = f32::from(src[idx + 2]);
-            let dr = div_rgb[idx];
-            let dg = div_rgb[idx + 1];
-            let db = div_rgb[idx + 2];
-            let y_div = y_div_map[i];
-            let y_blur = y_blur_map[i];
-            let bg_luma = 0.299 * bg_r[i] + 0.587 * bg_g[i] + 0.114 * bg_b[i];
-            // Attenuate sharpening inside very dark shadowed edges so JPEG grain doesn't turn speckled.
-            let sharp_gain = 0.85 * ((bg_luma - 32.0) / 110.0).clamp(0.25, 1.0);
-            let y_sharp = (y_div + sharp_gain * (y_div - y_blur)).clamp(0.0, 255.0);
+        let border_px = if w.max(h) >= 800 {
+            ((w.min(h) as f32) * 0.0045).round().clamp(3.0, 8.0) as usize
+        } else {
+            0
+        };
 
-            match filter {
-                FilterPreset::Original => {}
-                FilterPreset::Grayscale => {
-                    let g = (((y_sharp - 26.0) / (232.0 - 26.0))
-                        .clamp(0.0, 1.0)
-                        .powf(1.35)
-                        * 255.0)
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
-                    out[idx] = g;
-                    out[idx + 1] = g;
-                    out[idx + 2] = g;
-                }
-                FilterPreset::BlackAndWhite => {
-                    // Clean-paper snap removes shadow grain while keeping faint ruled lines & fine handwriting deep crisp black.
-                    let bw = if (y_div >= 198.0 && y_sharp >= 198.0)
-                        || (y_div >= 205.0 && y_blur >= 202.0)
-                    {
-                        255
-                    } else {
-                        let norm = ((y_sharp - 48.0) / (202.0 - 48.0)).clamp(0.0, 1.0);
-                        (norm.powf(2.85) * 255.0).round().clamp(0.0, 255.0) as u8
-                    };
-                    out[idx] = bw;
-                    out[idx + 1] = bw;
-                    out[idx + 2] = bw;
-                }
-                FilterPreset::AutoEnhance => {
-                    // Shadow-free document enhancement preserving natural pen & paper contrast cleanly.
-                    let target_y = if y_div >= 206.0 && y_sharp >= 204.0 {
-                        255.0
-                    } else {
-                        ((y_sharp - 26.0) / (210.0 - 26.0)).clamp(0.0, 1.0).powf(1.75) * 255.0
-                    };
-                    let delta = target_y - y_div;
-                    out[idx] = ((dr * 0.90 + sr * 0.10) + delta * 0.90).round().clamp(0.0, 255.0) as u8;
-                    out[idx + 1] = ((dg * 0.90 + sg * 0.10) + delta * 0.90).round().clamp(0.0, 255.0) as u8;
-                    out[idx + 2] = ((db * 0.90 + sb * 0.10) + delta * 0.90).round().clamp(0.0, 255.0) as u8;
-                }
-                FilterPreset::MagicColor => {
-                    // Pure #FFFFFF paper background + deep black ink & preserved blue/red pen accents.
-                    if (y_div >= 198.0 && y_sharp >= 198.0)
-                        || (y_div >= 205.0 && y_blur >= 202.0)
-                    {
-                        out[idx] = 255;
-                        out[idx + 1] = 255;
-                        out[idx + 2] = 255;
-                    } else {
-                        let norm = ((y_sharp - 45.0) / (202.0 - 45.0)).clamp(0.0, 1.0);
-                        let mapped = norm.powf(2.75);
-                        let target_y = mapped * 255.0;
-                        let sat = 1.35 * (1.0 - mapped).clamp(0.0, 1.0);
-                        let rr = (target_y + (dr - y_div) * sat).round().clamp(0.0, 255.0) as u8;
-                        let gg = (target_y + (dg - y_div) * sat).round().clamp(0.0, 255.0) as u8;
-                        let bb = (target_y + (db - y_div) * sat).round().clamp(0.0, 255.0) as u8;
-                        out[idx] = rr;
-                        out[idx + 1] = gg;
-                        out[idx + 2] = bb;
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let idx = i * 3;
+                let sr = f32::from(src[idx]);
+                let sg = f32::from(src[idx + 1]);
+                let sb = f32::from(src[idx + 2]);
+                let dr = div_rgb[idx];
+                let dg = div_rgb[idx + 1];
+                let db = div_rgb[idx + 2];
+                let y_div = y_div_map[i];
+                let y_blur = y_blur_map[i];
+                let y_smooth = f32::from(y_smooth_u8[i]);
+                let bg_luma = 0.299 * bg_r[i] + 0.587 * bg_g[i] + 0.114 * bg_b[i];
+
+                let dist_edge = x
+                    .min(w.saturating_sub(1 + x))
+                    .min(y)
+                    .min(h.saturating_sub(1 + y));
+                let edge_ramp = if border_px > 0 && dist_edge < border_px * 2 {
+                    (dist_edge as f32) / ((border_px * 2) as f32)
+                } else {
+                    1.0
+                };
+
+                // Attenuate micro-sharpening inside deep shadows, and apply local-dip stroke recovery
+                // selectively to lighter thin strokes so cursive loops ('e','a',logos) stay open & crisp.
+                let sharp_gain = 0.65 * ((bg_luma - 32.0) / 110.0).clamp(0.25, 1.0) * edge_ramp;
+                let local_dip = (y_smooth - y_div).max(0.0);
+                let thin_stroke_weight = ((y_div - 95.0) / 110.0).clamp(0.25, 1.0) * edge_ramp;
+                let fine_detail = (y_div - y_blur).clamp(-35.0, 25.0);
+                let effective = (y_div
+                    - local_dip * (0.72 * thin_stroke_weight)
+                    + fine_detail * sharp_gain)
+                    .clamp(0.0, 255.0);
+
+                // Cleanly dissolve 3-7px dark paper/desk/spine crease hairlines touching the extreme outer frame.
+                let is_outer_fringe = border_px > 0
+                    && (dist_edge < border_px.min(4)
+                        || (dist_edge < border_px && (bg_luma < 192.0 || y_div >= 105.0)));
+                let is_clean_paper = is_outer_fringe
+                    || (effective >= 210.0 && local_dip < 14.0)
+                    || (y_div >= 218.0 && local_dip < 11.0)
+                    || (y_div >= 234.0 && local_dip < 14.5);
+
+                match filter {
+                    FilterPreset::Original => {}
+                    FilterPreset::Grayscale => {
+                        let y_sharp = (y_div + sharp_gain * fine_detail).clamp(0.0, 255.0);
+                        let g = (((y_sharp - 26.0) / (232.0 - 26.0))
+                            .clamp(0.0, 1.0)
+                            .powf(1.35)
+                            * 255.0)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        out[idx] = g;
+                        out[idx + 1] = g;
+                        out[idx + 2] = g;
+                    }
+                    FilterPreset::BlackAndWhite => {
+                        // Crisp monochrome scan with open glyph interiors and spotless white paper.
+                        let bw = if is_clean_paper {
+                            255
+                        } else {
+                            let norm = ((effective - 86.0) / (205.0 - 86.0)).clamp(0.0, 1.0);
+                            (norm.powf(2.25) * 255.0).round().clamp(0.0, 255.0) as u8
+                        };
+                        out[idx] = bw;
+                        out[idx + 1] = bw;
+                        out[idx + 2] = bw;
+                    }
+                    FilterPreset::AutoEnhance => {
+                        // Shadow-free natural document enhancement keeping smooth tone transitions.
+                        if is_clean_paper {
+                            out[idx] = 255;
+                            out[idx + 1] = 255;
+                            out[idx + 2] = 255;
+                        } else {
+                            let norm = ((effective - 56.0) / (212.0 - 56.0)).clamp(0.0, 1.0);
+                            let target_y = norm.powf(1.70) * 255.0;
+                            let delta = target_y - y_div;
+                            out[idx] = ((dr * 0.90 + sr * 0.10) + delta * 0.90)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                            out[idx + 1] = ((dg * 0.90 + sg * 0.10) + delta * 0.90)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                            out[idx + 2] = ((db * 0.90 + sb * 0.10) + delta * 0.90)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                    FilterPreset::MagicColor => {
+                        // CamScanner Magic Color parity: #FFFFFF paper, open sharp ink, solid thin lines & colors.
+                        if is_clean_paper {
+                            out[idx] = 255;
+                            out[idx + 1] = 255;
+                            out[idx + 2] = 255;
+                        } else {
+                            let norm = ((effective - 80.0) / (207.0 - 80.0)).clamp(0.0, 1.0);
+                            let mapped = norm.powf(2.15);
+                            let target_y = mapped * 255.0;
+                            let sat = 1.15 * (1.0 - mapped).clamp(0.0, 1.0);
+                            let rr = (target_y + (dr - y_div) * sat).round().clamp(0.0, 255.0) as u8;
+                            let gg = (target_y + (dg - y_div) * sat).round().clamp(0.0, 255.0) as u8;
+                            let bb = (target_y + (db - y_div) * sat).round().clamp(0.0, 255.0) as u8;
+                            out[idx] = rr;
+                            out[idx + 1] = gg;
+                            out[idx + 2] = bb;
+                        }
                     }
                 }
             }
@@ -1037,9 +1088,9 @@ impl PureRustImageProcessor {
         let axis_len = if is_horizontal { ph } else { pw };
         let cross_len = if is_horizontal { pw } else { ph };
         let (p_lo, p_hi) = if near_start_half {
-            ((axis_len as f32 * 0.015) as i32, (axis_len as f32 * 0.44) as i32)
+            ((axis_len as f32 * 0.006) as i32, (axis_len as f32 * 0.44) as i32)
         } else {
-            ((axis_len as f32 * 0.56) as i32, (axis_len as f32 * 0.985) as i32)
+            ((axis_len as f32 * 0.56) as i32, (axis_len as f32 * 0.994) as i32)
         };
 
         let c_lo = (cross_len as f32) * 0.14;
@@ -1445,30 +1496,30 @@ impl PureRustImageProcessor {
             bottom_left: norm(chosen.corners[3]),
         };
 
-        // Shave a subtle 0.7% inset on interior-detected edges so dark desk-edge fringes vanish cleanly.
-        let inset = 0.007_f32;
-        if quad.top_left.x > 0.015 {
+        // Shave a subtle ~1.0% inset on interior-detected edges so dark desk/book-spine fringes vanish cleanly.
+        let inset = 0.0105_f32;
+        if quad.top_left.x > 0.008 {
             quad.top_left.x = (quad.top_left.x + inset).min(0.45);
         }
-        if quad.bottom_left.x > 0.015 {
+        if quad.bottom_left.x > 0.008 {
             quad.bottom_left.x = (quad.bottom_left.x + inset).min(0.45);
         }
-        if quad.top_right.x < 0.985 {
+        if quad.top_right.x < 0.992 {
             quad.top_right.x = (quad.top_right.x - inset).max(0.55);
         }
-        if quad.bottom_right.x < 0.985 {
+        if quad.bottom_right.x < 0.992 {
             quad.bottom_right.x = (quad.bottom_right.x - inset).max(0.55);
         }
-        if quad.top_left.y > 0.015 {
+        if quad.top_left.y > 0.008 {
             quad.top_left.y = (quad.top_left.y + inset).min(0.45);
         }
-        if quad.top_right.y > 0.015 {
+        if quad.top_right.y > 0.008 {
             quad.top_right.y = (quad.top_right.y + inset).min(0.45);
         }
-        if quad.bottom_left.y < 0.985 {
+        if quad.bottom_left.y < 0.992 {
             quad.bottom_left.y = (quad.bottom_left.y - inset).max(0.55);
         }
-        if quad.bottom_right.y < 0.985 {
+        if quad.bottom_right.y < 0.992 {
             quad.bottom_right.y = (quad.bottom_right.y - inset).max(0.55);
         }
 
@@ -1527,6 +1578,21 @@ impl PureRustImageProcessor {
         Ok(DynamicImage::ImageRgb8(warped))
     }
 
+    fn upscale_for_scan_clarity(img: DynamicImage) -> DynamicImage {
+        let (w, h) = img.dimensions();
+        let long_edge = w.max(h);
+        if !(520..1600).contains(&long_edge) {
+            return img;
+        }
+        let scale = (1900.0_f32 / (long_edge as f32)).clamp(1.0, 2.55);
+        let new_w = ((w as f32) * scale).round().max(1.0) as u32;
+        let new_h = ((h as f32) * scale).round().max(1.0) as u32;
+        if new_w <= w && new_h <= h {
+            return img;
+        }
+        img.resize_exact(new_w, new_h, FilterType::CatmullRom)
+    }
+
     /// Runs warp + rotation + scan filter completely in-memory with zero intermediate PNG encode/decode overhead.
     pub fn enhance_dynamic_image_with_quad(
         &self,
@@ -1537,7 +1603,12 @@ impl PureRustImageProcessor {
     ) -> AppResult<DynamicImage> {
         let warped = self.warp_dynamic_image(img, quad)?;
         let rotated = Self::apply_rotation(warped, rotation_deg);
-        Ok(Self::apply_filter(rotated, filter))
+        let prepared = if filter != FilterPreset::Original {
+            Self::upscale_for_scan_clarity(rotated)
+        } else {
+            rotated
+        };
+        Ok(Self::apply_filter(prepared, filter))
     }
 }
 
@@ -1630,7 +1701,7 @@ impl ImageProcessor for PureRustImageProcessor {
         if let Ok(img) = image::load_from_memory(image_bytes) {
             let (w, h) = img.dimensions();
             let scaled = if w.max(h) > max_edge {
-                img.resize(max_edge, max_edge, FilterType::Triangle)
+                img.resize(max_edge, max_edge, FilterType::CatmullRom)
             } else {
                 img
             };
