@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 pub enum AiModelId {
     /// Lightweight core text super-resolution & anti-JPEG cleanup (`2x-spanx2-ch48.onnx`, ~1.6 MB).
     Span2xText,
+    /// Lightweight offline OCR text line detector (`PP-OCRv3`, ~2.3 MB, Apache-2.0).
+    OcrDetV3,
+    /// Lightweight offline 32-language Latin/Indonesian OCR recognizer (`PP-OCRv5 Latin`, ~7.5 MB, Apache-2.0).
+    OcrRecLatin,
     /// Optional curved document geometric unwarping (`PaddlePaddle/UVDoc_onnx`, ~30.2 MB).
     UvDocUnwarp,
     /// Optional Retinex shadow illumination estimator (`docshadow_sd7k.onnx`, ~114.5 MB).
@@ -19,6 +23,8 @@ impl AiModelId {
     /// All registered ONNX models in recommended install order.
     pub const ALL: &'static [Self] = &[
         Self::Span2xText,
+        Self::OcrDetV3,
+        Self::OcrRecLatin,
         Self::UvDocUnwarp,
         Self::DocShadowSd7k,
         Self::NafNetDeblur,
@@ -28,6 +34,8 @@ impl AiModelId {
     pub fn id_str(self) -> &'static str {
         match self {
             Self::Span2xText => "span_2x_text",
+            Self::OcrDetV3 => "ocr_det_v3",
+            Self::OcrRecLatin => "ocr_rec_latin",
             Self::UvDocUnwarp => "uvdoc_unwarp",
             Self::DocShadowSd7k => "docshadow_sd7k",
             Self::NafNetDeblur => "nafnet_deblur",
@@ -38,6 +46,8 @@ impl AiModelId {
     pub fn from_id_str(raw: &str) -> Option<Self> {
         match raw.trim() {
             "span_2x_text" => Some(Self::Span2xText),
+            "ocr_det_v3" => Some(Self::OcrDetV3),
+            "ocr_rec_latin" => Some(Self::OcrRecLatin),
             "uvdoc_unwarp" => Some(Self::UvDocUnwarp),
             "docshadow_sd7k" => Some(Self::DocShadowSd7k),
             "nafnet_deblur" => Some(Self::NafNetDeblur),
@@ -58,6 +68,28 @@ impl AiModelId {
                 sha256: "7856a5386629b8e46cbf8a75b3446ed1ba20338c91d92d2ec961b0414b8d2d3a",
                 license: "Apache-2.0",
                 is_core: true,
+            },
+            Self::OcrDetV3 => AiModelSpec {
+                id: self,
+                title: "PaddleOCR Text Detector (Offline OCR)",
+                subtitle: "Detects multi-line printed & handwritten text regions cleanly (~2.3 MB).",
+                file_name: "ppocrv3_det.onnx",
+                url: "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/detection/v3/det.onnx",
+                size_bytes: 2_429_873,
+                sha256: "ee40e80071ba3a320d4efda75f3e22047a7d049e9bf7bcaaf9daea23fc21b935",
+                license: "Apache-2.0",
+                is_core: false,
+            },
+            Self::OcrRecLatin => AiModelSpec {
+                id: self,
+                title: "PaddleOCR Latin + Indonesian Recognizer (Offline OCR)",
+                subtitle: "Reads Indonesian, English, numbers & punctuation across 32 Latin scripts (~7.5 MB).",
+                file_name: "ppocrv5_latin_rec.onnx",
+                url: "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/latin/rec.onnx",
+                size_bytes: 7_862_832,
+                sha256: "614ffc2d6d3902d360fad7f1b0dd455ee45e877069d14c4e51a99dc4ef144409",
+                license: "Apache-2.0",
+                is_core: false,
             },
             Self::UvDocUnwarp => AiModelSpec {
                 id: self,
@@ -229,6 +261,13 @@ impl AiEngineStatus {
     /// Returns true when both the dynamic ORT runtime library and `Span2xText` core model are installed.
     pub fn is_magic_pro_ready(&self) -> bool {
         self.runtime_installed && self.core_ready
+    }
+
+    /// Returns true when the dynamic ORT runtime plus both offline OCR detector & Latin recognizer are installed.
+    pub fn is_offline_ocr_ready(&self) -> bool {
+        self.runtime_installed
+            && matches!(self.model_state(AiModelId::OcrDetV3), AiPackInstallState::InstalledVerified)
+            && matches!(self.model_state(AiModelId::OcrRecLatin), AiPackInstallState::InstalledVerified)
     }
 
     /// Looks up the install state of a specific model.

@@ -147,6 +147,8 @@ pub enum ExportFormat {
     PdfMatchPhoto,
     /// Standard A4 multi-page PDF (`595 x 842 pt`) with lightweight JPEG compression.
     PdfA4,
+    /// Microsoft Word (`.docx`) embedding clean color scans + recognized editable paragraphs.
+    DocxDocument,
     /// Compressed JPEG scan preserving exact cropped paper pixel dimensions.
     ImageJpg,
     /// Lossless PNG scan preserving exact cropped paper pixel dimensions.
@@ -158,6 +160,7 @@ impl ExportFormat {
     pub fn extension(self) -> &'static str {
         match self {
             Self::PdfMatchPhoto | Self::PdfA4 => "pdf",
+            Self::DocxDocument => "docx",
             Self::ImageJpg => "jpg",
             Self::ImagePng => "png",
         }
@@ -168,6 +171,7 @@ impl ExportFormat {
         match self {
             Self::PdfMatchPhoto => "PDF (Match Photo Size)",
             Self::PdfA4 => "PDF (A4)",
+            Self::DocxDocument => "Word Document (.docx)",
             Self::ImageJpg => "JPG Scan (Photo Size)",
             Self::ImagePng => "PNG Scan (Lossless)",
         }
@@ -182,7 +186,7 @@ impl ExportFormat {
             let lower = trimmed.to_ascii_lowercase();
             if lower.ends_with(".pdf") || lower.ends_with(".jpg") || lower.ends_with(".png") {
                 &trimmed[..trimmed.len() - 4]
-            } else if lower.ends_with(".jpeg") {
+            } else if lower.ends_with(".jpeg") || lower.ends_with(".docx") {
                 &trimmed[..trimmed.len() - 5]
             } else {
                 trimmed

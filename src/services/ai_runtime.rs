@@ -1,6 +1,6 @@
 //! Offline ONNX Runtime (`ort` dynamic loader) inference engine, model downloader & verifier.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -19,9 +19,11 @@ use zip::ZipArchive;
 
 use crate::models::{
     AiEngineStatus, AiInferenceReport, AiModelId, AiModelStatus, AiPackInstallState, AppError,
-    AppResult, AppSettings, OrtRuntimeAsset,
+    AppResult, AppSettings, OcrParagraphBlock, OcrParagraphResponse, OcrTextLine, OrtRuntimeAsset,
 };
 use crate::services::scan_enhance::{enhance_scan_with_config, ScanEnhanceConfig};
+
+const LATIN_DICT_RAW: &str = include_str!("latin_dict.txt");
 
 struct ProcessOrtEnv {
     library_path: PathBuf,
@@ -458,6 +460,126 @@ impl AiInferenceService {
         Ok(finalize_accumulated_rgb(&accum_rgb, &accum_weight, out_w, out_h))
     }
 
+    /// Runs 100% offline PaddleOCR (`det_v3.onnx` + `rec_latin.onnx`) and reconstructs formatted paragraphs.
+    pub fn run_offline_paddle_ocr(
+        &self,
+        img: &DynamicImage,
+        settings: &AppSettings,
+    ) -> AppResult<OcrParagraphResponse> {
+        let status = self.engine_status();
+        if !status.is_offline_ocr_ready() {
+            return Err(AppError::PlatformUnavailable(
+                "Offline OCR ONNX models (OcrDetV3 + OcrRecLatin) are not installed".into(),
+            ));
+        }
+
+        let threads = Self::effective_threads(settings);
+        let rgb = img.to_rgb8();
+        let (src_w, src_h) = rgb.dimensions();
+        if src_w < 16 || src_h < 16 {
+            return Ok(OcrParagraphResponse {
+                position_detail: Vec::new(),
+            });
+        }
+
+        // Step 1: Detect text region bounding boxes via DBNet (`det_v3.onnx`).
+        let boxes = self.with_session(AiModelId::OcrDetV3, threads, |det_sess| {
+            run_paddle_det(det_sess, &rgb)
+        })?;
+        if boxes.is_empty() {
+            return Ok(OcrParagraphResponse {
+                position_detail: Vec::new(),
+            });
+        }
+
+        // Step 2: Cluster into visual reading-order rows cleanly preserving tabular key-value columns.
+        let rows = group_ocr_boxes_into_rows(&boxes);
+        let dict: Vec<&str> = LATIN_DICT_RAW.lines().collect();
+
+        // Step 3: Recognize every line segment via CRNN (`rec_latin.onnx`, H=48).
+        let recognized_rows = self.with_session(AiModelId::OcrRecLatin, threads, |rec_sess| {
+            let mut out_rows: Vec<(f32, f32, String)> = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let mut row_buf = String::new();
+                let mut row_y0 = f32::MAX;
+                let mut row_y1 = 0.0_f32;
+                let mut prev_x1: Option<f32> = None;
+
+                for b in row {
+                    row_y0 = row_y0.min(b.y0);
+                    row_y1 = row_y1.max(b.y1);
+                    let x0 = b.x0.round().max(0.0) as u32;
+                    let y0 = b.y0.round().max(0.0) as u32;
+                    let x1 = b.x1.round().min(src_w as f32) as u32;
+                    let y1 = b.y1.round().min(src_h as f32) as u32;
+                    let cw = x1.saturating_sub(x0);
+                    let ch = y1.saturating_sub(y0);
+                    if cw < 4 || ch < 4 {
+                        continue;
+                    }
+
+                    let crop = imageops::crop_imm(&rgb, x0, y0, cw, ch).to_image();
+                    let (txt, _conf) = run_paddle_rec_line(rec_sess, &crop, &dict)?;
+                    let trimmed = txt.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+
+                    if let Some(px1) = prev_x1 {
+                        let gap = b.x0 - px1;
+                        let line_h = (b.y1 - b.y0).max(8.0);
+                        if gap > line_h * 2.8 {
+                            row_buf.push_str("    ");
+                        } else {
+                            row_buf.push(' ');
+                        }
+                    }
+                    row_buf.push_str(trimmed);
+                    prev_x1 = Some(b.x1);
+                }
+
+                if !row_buf.trim().is_empty() {
+                    out_rows.push((row_y0, row_y1, row_buf));
+                }
+            }
+            Ok(out_rows)
+        })?;
+
+        // Step 4: Group lines into structured paragraph blocks using vertical line-spacing gaps.
+        let mut blocks = Vec::new();
+        let mut cur_lines: Vec<OcrTextLine> = Vec::new();
+        let avg_h = if recognized_rows.is_empty() {
+            24.0
+        } else {
+            recognized_rows
+                .iter()
+                .map(|(y0, y1, _)| (y1 - y0).max(6.0))
+                .sum::<f32>()
+                / (recognized_rows.len() as f32)
+        };
+
+        let mut prev_y1: Option<f32> = None;
+        for (y0, y1, text) in recognized_rows {
+            if let Some(py1) = prev_y1
+                && (y0 - py1) > avg_h * 0.85
+                && !cur_lines.is_empty()
+            {
+                blocks.push(OcrParagraphBlock {
+                    lines: std::mem::take(&mut cur_lines),
+                });
+            }
+            cur_lines.push(OcrTextLine { text });
+            prev_y1 = Some(y1);
+        }
+        if !cur_lines.is_empty() {
+            blocks.push(OcrParagraphBlock { lines: cur_lines });
+        }
+
+        Ok(OcrParagraphResponse {
+            position_detail: blocks,
+        })
+    }
+
     /// Runs `UVDoc` page unwarping (`[1, 3, 712, 488]` BGR -> `[1, 2, 45, 31]` grid remap or `[1, 3, H, W]` RGB).
     fn run_uvdoc_unwarp(&self, rgb: &RgbImage, threads: usize) -> AppResult<RgbImage> {
         let (src_w, src_h) = rgb.dimensions();
@@ -775,18 +897,257 @@ impl AiInferenceService {
 fn finish_crisp_fallback(img: DynamicImage, allow_classical_upscale: bool) -> DynamicImage {
     let prepared = if allow_classical_upscale {
         let long_edge = img.width().max(img.height());
-        if (520..1600).contains(&long_edge) {
-            let scale = (1900.0_f32 / (long_edge as f32)).clamp(1.0, 2.55);
+        if (420..1950).contains(&long_edge) {
+            let scale = (2200.0_f32 / (long_edge as f32)).clamp(1.0, 2.65);
             let nw = ((img.width() as f32) * scale).round().max(1.0) as u32;
             let nh = ((img.height() as f32) * scale).round().max(1.0) as u32;
-            img.resize_exact(nw, nh, imageops::FilterType::CatmullRom)
+            img.resize_exact(nw, nh, imageops::FilterType::Lanczos3)
         } else {
             img
         }
     } else {
         img
     };
-    enhance_scan_with_config(prepared, &ScanEnhanceConfig::cam_scanner_crisp())
+    enhance_scan_with_config(prepared, &ScanEnhanceConfig::magic_color())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OcrTextBox {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub score: f32,
+}
+
+fn run_paddle_det(det_sess: &mut LoadedSession, rgb: &RgbImage) -> AppResult<Vec<OcrTextBox>> {
+    let (src_w, src_h) = rgb.dimensions();
+    let max_side = src_w.max(src_h).max(1) as f32;
+    let target_long = max_side.clamp(960.0, 1408.0);
+    let ratio = target_long / max_side;
+    let det_w = (((src_w as f32 * ratio) / 32.0).round().max(1.0) as u32) * 32;
+    let det_h = (((src_h as f32 * ratio) / 32.0).round().max(1.0) as u32) * 32;
+    let resized = imageops::resize(rgb, det_w, det_h, imageops::FilterType::Triangle);
+
+    let mean = [0.485_f32, 0.456, 0.406];
+    let std = [0.229_f32, 0.224, 0.225];
+    let hw = (det_w as usize).saturating_mul(det_h as usize);
+    let mut data = vec![0.0_f32; 3 * hw];
+    for y in 0..det_h as usize {
+        for x in 0..det_w as usize {
+            let p = resized.get_pixel(x as u32, y as u32);
+            let idx = y * (det_w as usize) + x;
+            data[idx] = (f32::from(p[2]) / 255.0 - mean[0]) / std[0];
+            data[hw + idx] = (f32::from(p[1]) / 255.0 - mean[1]) / std[1];
+            data[2 * hw + idx] = (f32::from(p[0]) / 255.0 - mean[2]) / std[2];
+        }
+    }
+
+    let arr = Array4::from_shape_vec((1, 3, det_h as usize, det_w as usize), data)
+        .map_err(|e| AppError::Ai(format!("Paddle det shape error: {e}")))?
+        .into_dyn();
+    let pred = run_single_f32_tensor(det_sess, arr)?;
+    let shape = pred.shape();
+    if shape.len() != 4 || shape[2] == 0 || shape[3] == 0 {
+        return Err(AppError::Ai(format!("Unexpected OCR det shape: {:?}", shape)));
+    }
+    let ph = shape[2];
+    let pw = shape[3];
+    let slice = pred
+        .as_slice()
+        .ok_or_else(|| AppError::Ai("Non-contiguous OCR det probability map".into()))?;
+
+    let mut visited = vec![false; pw * ph];
+    let mut q = VecDeque::with_capacity(256);
+    let mut boxes = Vec::new();
+    let sx = src_w as f32 / pw as f32;
+    let sy = src_h as f32 / ph as f32;
+
+    for sy_i in 0..ph {
+        for sx_i in 0..pw {
+            let idx0 = sy_i * pw + sx_i;
+            if visited[idx0] || slice[idx0] <= 0.28 {
+                continue;
+            }
+            visited[idx0] = true;
+            q.clear();
+            q.push_back((sx_i, sy_i));
+            let (mut min_x, mut max_x, mut min_y, mut max_y) = (sx_i, sx_i, sy_i, sy_i);
+            let mut sum_p = 0.0_f32;
+            let mut area = 0_usize;
+
+            while let Some((cx, cy)) = q.pop_front() {
+                let cidx = cy * pw + cx;
+                sum_p += slice[cidx];
+                area += 1;
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx);
+                min_y = min_y.min(cy);
+                max_y = max_y.max(cy);
+
+                for dy in -1_isize..=1 {
+                    let ny = cy as isize + dy;
+                    if ny < 0 || ny >= ph as isize {
+                        continue;
+                    }
+                    for dx in -1_isize..=1 {
+                        let nx = cx as isize + dx;
+                        if nx < 0 || nx >= pw as isize {
+                            continue;
+                        }
+                        let nidx = (ny as usize) * pw + (nx as usize);
+                        if !visited[nidx] && slice[nidx] > 0.28 {
+                            visited[nidx] = true;
+                            q.push_back((nx as usize, ny as usize));
+                        }
+                    }
+                }
+            }
+
+            let bw = (max_x - min_x + 1) as f32;
+            let bh = (max_y - min_y + 1) as f32;
+            if area < 6 || bh < 2.0 || bw < 3.0 {
+                continue;
+            }
+            let mean_score = sum_p / area as f32;
+            if mean_score < 0.45 {
+                continue;
+            }
+
+            let d = (bw * bh * 1.55) / (2.0 * (bw + bh)).max(1.0);
+            let pad_x = (d * 1.15).max(2.0);
+            let pad_y = (d * 0.95).max(2.0);
+            let x0 = ((min_x as f32 - pad_x) * sx).clamp(0.0, src_w as f32);
+            let x1 = ((max_x as f32 + 1.0 + pad_x) * sx).clamp(0.0, src_w as f32);
+            let y0 = ((min_y as f32 - pad_y) * sy).clamp(0.0, src_h as f32);
+            let y1 = ((max_y as f32 + 1.0 + pad_y) * sy).clamp(0.0, src_h as f32);
+            if x1 - x0 >= 4.0 && y1 - y0 >= 4.0 {
+                boxes.push(OcrTextBox {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    score: mean_score,
+                });
+            }
+        }
+    }
+
+    Ok(boxes)
+}
+
+pub(crate) fn group_ocr_boxes_into_rows(boxes: &[OcrTextBox]) -> Vec<Vec<OcrTextBox>> {
+    if boxes.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted = boxes.to_vec();
+    sorted.sort_by(|a, b| {
+        let ca = (a.y0 + a.y1) * 0.5;
+        let cb = (b.y0 + b.y1) * 0.5;
+        ca.total_cmp(&cb).then(a.x0.total_cmp(&b.x0))
+    });
+
+    let mut rows: Vec<(f32, f32, Vec<OcrTextBox>)> = Vec::new();
+    for b in sorted {
+        let cy = (b.y0 + b.y1) * 0.5;
+        let bh = (b.y1 - b.y0).max(4.0);
+        if let Some((row_cy, row_h, items)) = rows.last_mut() {
+            let tol = row_h.min(bh) * 0.52;
+            if (cy - *row_cy).abs() <= tol {
+                let n = items.len() as f32;
+                *row_cy = (*row_cy * n + cy) / (n + 1.0);
+                *row_h = (*row_h * n + bh) / (n + 1.0);
+                items.push(b);
+                continue;
+            }
+        }
+        rows.push((cy, bh, vec![b]));
+    }
+
+    let mut out = Vec::with_capacity(rows.len());
+    for (_, _, mut items) in rows {
+        items.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        out.push(items);
+    }
+    out
+}
+
+fn run_paddle_rec_line(
+    rec_sess: &mut LoadedSession,
+    crop: &RgbImage,
+    dict: &[&str],
+) -> AppResult<(String, f32)> {
+    let (cw, ch) = crop.dimensions();
+    let target_h = 48_u32;
+    let target_w = (((cw as f32 / ch.max(1) as f32) * target_h as f32).ceil() as u32).clamp(16, 1280);
+    let resized = imageops::resize(crop, target_w, target_h, imageops::FilterType::Triangle);
+
+    let hw = (target_h as usize).saturating_mul(target_w as usize);
+    let mut rec_data = vec![0.0_f32; 3 * hw];
+    for y in 0..target_h as usize {
+        for x in 0..target_w as usize {
+            let px = resized.get_pixel(x as u32, y as u32);
+            let idx = y * (target_w as usize) + x;
+            rec_data[idx] = (f32::from(px[2]) / 255.0 - 0.5) / 0.5;
+            rec_data[hw + idx] = (f32::from(px[1]) / 255.0 - 0.5) / 0.5;
+            rec_data[2 * hw + idx] = (f32::from(px[0]) / 255.0 - 0.5) / 0.5;
+        }
+    }
+
+    let arr = Array4::from_shape_vec((1, 3, target_h as usize, target_w as usize), rec_data)
+        .map_err(|e| AppError::Ai(format!("Paddle rec shape error: {e}")))?
+        .into_dyn();
+    let pred = run_single_f32_tensor(rec_sess, arr)?;
+    let sh = pred.shape();
+    if sh.len() != 3 || sh[1] == 0 || sh[2] == 0 {
+        return Err(AppError::Ai(format!("Unexpected OCR rec shape: {:?}", sh)));
+    }
+    let sl = pred
+        .as_slice()
+        .ok_or_else(|| AppError::Ai("Non-contiguous OCR rec output tensor".into()))?;
+    Ok(ctc_decode_latin(sl, sh[1], sh[2], dict))
+}
+
+pub(crate) fn ctc_decode_latin(
+    probs: &[f32],
+    seq_len: usize,
+    num_cls: usize,
+    dict: &[&str],
+) -> (String, f32) {
+    let mut text = String::new();
+    let mut last_idx = 0_usize;
+    let mut sum_conf = 0.0_f32;
+    let mut count = 0_usize;
+
+    for t in 0..seq_len {
+        let start = t.saturating_mul(num_cls);
+        let end = start.saturating_add(num_cls).min(probs.len());
+        if start >= end {
+            break;
+        }
+        let row = &probs[start..end];
+        let mut best_idx = 0_usize;
+        let mut best_val = f32::NEG_INFINITY;
+        for (c, &v) in row.iter().enumerate() {
+            if v > best_val {
+                best_val = v;
+                best_idx = c;
+            }
+        }
+        if best_idx != 0 && best_idx != last_idx {
+            if best_idx == dict.len() + 1 {
+                text.push(' ');
+            } else if let Some(ch) = dict.get(best_idx - 1) {
+                text.push_str(ch);
+            }
+            sum_conf += best_val;
+            count += 1;
+        }
+        last_idx = best_idx;
+    }
+
+    let conf = if count > 0 { sum_conf / count as f32 } else { 0.0 };
+    (text, conf)
 }
 
 fn cap_span_input_for_speed(rgb: RgbImage) -> RgbImage {
@@ -1506,5 +1867,36 @@ mod tests {
         let bad_grid = vec![0.0_f32; 2 * gw * gh];
         assert!(remap_rgb_with_normalized_grid(&img, &bad_grid, gw, gh).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn ocr_row_clustering_keeps_same_line_columns_left_to_right() {
+        let boxes = vec![
+            OcrTextBox { x0: 120.0, y0: 98.0, x1: 260.0, y1: 110.0, score: 0.9 },
+            OcrTextBox { x0: 46.0, y0: 99.0, x1: 112.0, y1: 111.0, score: 0.9 },
+            OcrTextBox { x0: 46.0, y0: 130.0, x1: 200.0, y1: 142.0, score: 0.9 },
+        ];
+        let rows = group_ocr_boxes_into_rows(&boxes);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0].x0, 46.0);
+        assert_eq!(rows[0][1].x0, 120.0);
+        assert_eq!(rows[1][0].y0, 130.0);
+    }
+
+    #[test]
+    fn ocr_ctc_decode_collapses_blanks_and_repeats() {
+        let dict: Vec<&str> = LATIN_DICT_RAW.lines().collect();
+        let a_idx = dict.iter().position(|&c| c == "A").map(|i| i + 1).unwrap_or(1);
+        let i_idx = dict.iter().position(|&c| c == "I").map(|i| i + 1).unwrap_or(2);
+        let space_idx = dict.len() + 1;
+        let num_cls = dict.len() + 2;
+        let seq = [a_idx, a_idx, 0, i_idx, space_idx, a_idx];
+        let mut probs = vec![0.0_f32; seq.len() * num_cls];
+        for (t, &cls) in seq.iter().enumerate() {
+            probs[t * num_cls + cls] = 0.95;
+        }
+        let (decoded, conf) = ctc_decode_latin(&probs, seq.len(), num_cls, &dict);
+        assert_eq!(decoded, "AI A");
+        assert!(conf > 0.9);
     }
 }

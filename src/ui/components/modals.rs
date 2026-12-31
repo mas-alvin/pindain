@@ -28,6 +28,7 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
             let format_value = match export_format {
                 ExportFormat::PdfMatchPhoto => "pdf_match",
                 ExportFormat::PdfA4 => "pdf_a4",
+                ExportFormat::DocxDocument => "docx",
                 ExportFormat::ImageJpg => "img_jpg",
                 ExportFormat::ImagePng => "img_png",
             };
@@ -70,6 +71,7 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                                 onchange: move |ev| {
                                     let fmt = match ev.value().as_str() {
                                         "pdf_a4" => ExportFormat::PdfA4,
+                                        "docx" => ExportFormat::DocxDocument,
                                         "img_jpg" => ExportFormat::ImageJpg,
                                         "img_png" => ExportFormat::ImagePng,
                                         _ => ExportFormat::PdfMatchPhoto,
@@ -82,6 +84,7 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                                 },
                                 option { value: "pdf_match", "{ExportFormat::PdfMatchPhoto.label()}" }
                                 option { value: "pdf_a4", "{ExportFormat::PdfA4.label()}" }
+                                option { value: "docx", "{ExportFormat::DocxDocument.label()}" }
                                 option { value: "img_jpg", "{ExportFormat::ImageJpg.label()}" }
                                 option { value: "img_png", "{ExportFormat::ImagePng.label()}" }
                             }

@@ -199,10 +199,9 @@ async fn end_to_end_scan_ocr_transform_pdf_and_restart_persistence() -> AppResul
         .ok_or_else(|| AppError::Validation("Expected processed_path after transform".into()))?;
     assert!(Path::new(proc_path).exists());
 
-    // 6. Run OCR service & persist manual OCR edit
+    // 6. Run OCR service cleanly (returns extracted text when OCR pack/tesseract present, else empty without polluting editor) & persist edit
     let latest_bytes = services.read_page_bytes(&page1)?;
-    let ocr_resp = services.run_ocr(&latest_bytes, &state.settings).await?;
-    assert!(!ocr_resp.to_plain_text().trim().is_empty());
+    let _ocr_resp = services.run_ocr(&latest_bytes, &state.settings).await?;
 
     let edited_ocr = "Invoice #INV-2026\nTotal: Rp 150.000";
     services
@@ -386,7 +385,7 @@ async fn auto_crop_shadowed_notebook_import_and_format_matched_exports() -> AppR
     DynamicImage::ImageRgb8(photo).save(&photo_path)?;
 
     let (doc, page, scan_bytes) = services.import_image_file(&photo_path, ROOT_FOLDER_ID)?;
-    assert_eq!(page.filter_mode, FilterPreset::CamScannerCrisp);
+    assert_eq!(page.filter_mode, FilterPreset::MagicColor);
     assert!(!PureRustImageProcessor::is_full_frame_quad(&page.crop_quad));
 
     let scan_rgb = image::load_from_memory(&scan_bytes)?.to_rgb8();
@@ -446,6 +445,19 @@ async fn auto_crop_shadowed_notebook_import_and_format_matched_exports() -> AppR
     assert!(png_len > 0);
     let png_dims = image::open(&png_path)?.dimensions();
     assert_eq!(png_dims, (sw, sh));
+
+    // 4. Export Word (.docx) document embedding scan & optional OCR paragraphs
+    services
+        .storage
+        .update_page_ocr_text(&page.id, &doc.id, "Judul Dokumen\nBaris isi pertama")?;
+    let (docx_path, docx_len) = services.export_document(
+        &doc.id,
+        &export_dir,
+        "Tugas_Word",
+        ExportFormat::DocxDocument,
+    )?;
+    assert!(docx_path.ends_with("Tugas_Word.docx"));
+    assert!(docx_len > 500 && docx_path.exists());
 
     Ok(())
 }

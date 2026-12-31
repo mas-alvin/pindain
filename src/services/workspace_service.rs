@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Utc;
-use image::GenericImageView;
 
 use crate::models::document::ROOT_FOLDER_ID;
 use crate::models::{
@@ -14,6 +13,7 @@ use crate::models::{
 };
 use crate::services::ai_runtime::AiInferenceService;
 use crate::services::api_client::{CamScannerProtocolClient, OcrService};
+use crate::services::docx_export::{DocxExporter, DocxPageInput};
 use crate::services::image_pipeline::{ImageProcessor, PureRustImageProcessor};
 use crate::services::pdf_export::{LopdfExporter, PdfExporter};
 use crate::services::platform::{create_platform_host, PlatformHost};
@@ -193,7 +193,7 @@ impl AppServices {
                     let (ai_img, _) = self.ai_runtime.enhance_magic_pro(warped_rgb, &current_settings);
                     (FilterPreset::AiMagicPro, ai_img)
                 } else {
-                    let preset = FilterPreset::CamScannerCrisp;
+                    let preset = FilterPreset::MagicColor;
                     let img = self.processor.enhance_dynamic_image_with_quad(
                         decoded,
                         0,
@@ -381,7 +381,7 @@ impl AppServices {
         Ok((transformed, ai_report))
     }
 
-    /// Executes OCR via configured remote protocol or local offline analyzer (with optional `tesseract` CLI if present).
+    /// Executes OCR via online API, offline PaddleOCR ONNX (`OcrDetV3` + `OcrRecLatin`), or local `tesseract` CLI.
     pub async fn run_ocr(
         &self,
         png_bytes: &[u8],
@@ -399,7 +399,21 @@ impl AppServices {
                 .await;
         }
 
-        // Offline local OCR: check if `tesseract` CLI is available on host, else return real image inspection metadata.
+        if self.ai_runtime.engine_status().is_offline_ocr_ready() {
+            let ai = self.ai_runtime.clone();
+            let bytes = png_bytes.to_vec();
+            let cfg = settings.clone();
+            if let Ok(Ok(resp)) = tokio::task::spawn_blocking(move || -> AppResult<OcrParagraphResponse> {
+                let decoded = image::load_from_memory(&bytes)?;
+                ai.run_offline_paddle_ocr(&decoded, &cfg)
+            })
+            .await
+            {
+                return Ok(resp);
+            }
+        }
+
+        // Fallback local CLI: check `tesseract` if installed on host.
         if let Some(text) = Self::try_local_tesseract(png_bytes) {
             let blocks = text
                 .lines()
@@ -418,21 +432,8 @@ impl AppServices {
             }
         }
 
-        let decoded = image::load_from_memory(png_bytes)?;
-        let (w, h) = decoded.dimensions();
         Ok(OcrParagraphResponse {
-            position_detail: vec![
-                OcrParagraphBlock {
-                    lines: vec![OcrTextLine {
-                        text: format!("Offline Scan Ready ({w} x {h} px, {} bytes)", png_bytes.len()),
-                    }],
-                },
-                OcrParagraphBlock {
-                    lines: vec![OcrTextLine {
-                        text: "No local tesseract binary detected; edit recognized text here or configure an OCR endpoint in Settings.".to_string(),
-                    }],
-                },
-            ],
+            position_detail: Vec::new(),
         })
     }
 
@@ -444,10 +445,20 @@ impl AppServices {
         let out = std::process::Command::new("tesseract")
             .arg(&tmp_in)
             .arg("stdout")
-            .output();
+            .args(["-l", "ind+eng"])
+            .output()
+            .ok()
+            .filter(|res| res.status.success())
+            .or_else(|| {
+                std::process::Command::new("tesseract")
+                    .arg(&tmp_in)
+                    .arg("stdout")
+                    .output()
+                    .ok()
+            });
         let _ = std::fs::remove_file(&tmp_in);
         match out {
-            Ok(res) if res.status.success() => {
+            Some(res) if res.status.success() => {
                 Some(String::from_utf8_lossy(&res.stdout).into_owned())
             }
             _ => None,
@@ -488,6 +499,25 @@ impl AppServices {
                 let bytes = self
                     .exporter
                     .export_images_to_pdf_with_mode(&page_images, &out_path, false)?;
+                Ok((out_path, bytes))
+            }
+            ExportFormat::DocxDocument => {
+                let title = self
+                    .storage
+                    .list_documents(None, SortOrder::CreateDesc)?
+                    .into_iter()
+                    .find(|d| d.id == document_id)
+                    .map(|d| d.title)
+                    .unwrap_or_else(|| "Pindain_Document".to_string());
+                let docx_pages: Vec<DocxPageInput> = pages
+                    .iter()
+                    .zip(page_images)
+                    .map(|(page, bytes)| DocxPageInput {
+                        image_bytes: bytes,
+                        ocr_text: page.ocr_text.clone(),
+                    })
+                    .collect();
+                let bytes = DocxExporter.export_pages_to_docx(&title, &docx_pages, &out_path)?;
                 Ok((out_path, bytes))
             }
             ExportFormat::ImageJpg | ExportFormat::ImagePng => {

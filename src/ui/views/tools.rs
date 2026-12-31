@@ -145,7 +145,6 @@ pub fn ToolsView(mut state: Signal<AppState>) -> Element {
             || snapshot.viewport == crate::state::ViewportMode::Mobile;
 
     let svc_scan = services.clone();
-    let svc_ocr = services.clone();
     let svc_clip = services.clone();
     let svc_sample = services.clone();
     let svc_studio = services.clone();
@@ -203,11 +202,11 @@ pub fn ToolsView(mut state: Signal<AppState>) -> Element {
                         }
                         button {
                             class: "tool-feature-card",
-                            onclick: move |_| open_latest_for_word_or_studio(svc_ocr.clone(), state),
+                            onclick: move |_| trigger_doc_export(state, ExportFormat::DocxDocument),
                             div { class: "quick-tile-icon-box blue", IconToolImportImage {} }
                             div { style: "display:flex; flex-direction:column; gap:2px;",
                                 span { style: "font-size:13px; font-weight:600; color:#1F2329;", "{strings.action_to_word}" }
-                                span { style: "font-size:11px; color:#646A73;", "OCR & Editable Text" }
+                                span { style: "font-size:11px; color:#646A73;", "Export Word (.docx)" }
                             }
                         }
                         button {

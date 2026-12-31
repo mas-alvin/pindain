@@ -79,19 +79,19 @@ impl ScanEnhanceConfig {
             preset: ScanPreset::CamScannerCrisp,
             bg_kernel_ratio: 0.024,
             bg_blur_ratio: 0.013,
-            adaptive_white_percentile: 0.70,
+            adaptive_white_percentile: 0.65,
             white_point: 223.0,
-            black_point: 114.0,
-            midtone_gamma: 2.15,
-            midtone_bias: 0.30,
-            denoise_strength: 0.65,
-            speckle_max_area: 5,
+            black_point: 84.0,
+            midtone_gamma: 1.78,
+            midtone_bias: 0.24,
+            denoise_strength: 0.45,
+            speckle_max_area: 3,
             speckle_dark_threshold: 222,
-            sharpen_amount: 0.40,
-            ink_darken_strength: 0.32,
-            border_clean_px: 7,
-            safety_margin_px: 16,
-            deskew_max_deg: 2.5,
+            sharpen_amount: 0.30,
+            ink_darken_strength: 0.14,
+            border_clean_px: 6,
+            safety_margin_px: 20,
+            deskew_max_deg: 3.5,
             jpeg_quality: 94,
             debug_output_dir: None,
         }
@@ -105,65 +105,65 @@ impl ScanEnhanceConfig {
             bg_blur_ratio: 0.013,
             adaptive_white_percentile: 0.60,
             white_point: 227.0,
-            black_point: 72.0,
-            midtone_gamma: 1.52,
-            midtone_bias: 0.20,
-            denoise_strength: 0.55,
-            speckle_max_area: 4,
-            speckle_dark_threshold: 215,
-            sharpen_amount: 0.25,
-            ink_darken_strength: 0.14,
+            black_point: 58.0,
+            midtone_gamma: 1.45,
+            midtone_bias: 0.18,
+            denoise_strength: 0.40,
+            speckle_max_area: 2,
+            speckle_dark_threshold: 216,
+            sharpen_amount: 0.24,
+            ink_darken_strength: 0.06,
             border_clean_px: 6,
-            safety_margin_px: 12,
-            deskew_max_deg: 2.5,
+            safety_margin_px: 18,
+            deskew_max_deg: 3.5,
             jpeg_quality: 94,
             debug_output_dir: None,
         }
     }
 
-    /// High-contrast CamScanner color document profile preserving colored ink & stamps on `#FFFFFF` paper.
+    /// High-contrast Word-grade color scan preserving colored ink, stamps, highlights & logos on `#FFFFFF` paper.
     pub fn magic_color() -> Self {
         Self {
             preset: ScanPreset::MagicColor,
-            bg_kernel_ratio: 0.024,
-            bg_blur_ratio: 0.013,
-            adaptive_white_percentile: 0.70,
-            white_point: 222.0,
-            black_point: 108.0,
-            midtone_gamma: 2.05,
-            midtone_bias: 0.28,
-            denoise_strength: 0.60,
-            speckle_max_area: 5,
-            speckle_dark_threshold: 220,
-            sharpen_amount: 0.38,
-            ink_darken_strength: 0.28,
-            border_clean_px: 7,
-            safety_margin_px: 16,
-            deskew_max_deg: 2.5,
+            bg_kernel_ratio: 0.030,
+            bg_blur_ratio: 0.016,
+            adaptive_white_percentile: 0.65,
+            white_point: 218.0,
+            black_point: 52.0,
+            midtone_gamma: 1.50,
+            midtone_bias: 0.20,
+            denoise_strength: 0.34,
+            speckle_max_area: 2,
+            speckle_dark_threshold: 222,
+            sharpen_amount: 0.24,
+            ink_darken_strength: 0.0,
+            border_clean_px: 12,
+            safety_margin_px: 20,
+            deskew_max_deg: 3.5,
             jpeg_quality: 94,
             debug_output_dir: None,
         }
     }
 
-    /// Finishing profile paired cleanly after neural `AiMagicPro` (`DocShadow` + `SPAN 2x`) restoration.
+    /// Color-preserving Word-clean finishing profile paired cleanly after neural `AiMagicPro` (`SPAN 2x`) restoration.
     pub fn magic_pro_finish() -> Self {
         Self {
-            preset: ScanPreset::CamScannerCrisp,
-            bg_kernel_ratio: 0.022,
-            bg_blur_ratio: 0.012,
-            adaptive_white_percentile: 0.72,
+            preset: ScanPreset::MagicColor,
+            bg_kernel_ratio: 0.028,
+            bg_blur_ratio: 0.015,
+            adaptive_white_percentile: 0.65,
             white_point: 218.0,
-            black_point: 112.0,
-            midtone_gamma: 2.05,
-            midtone_bias: 0.30,
-            denoise_strength: 0.32,
-            speckle_max_area: 4,
+            black_point: 48.0,
+            midtone_gamma: 1.48,
+            midtone_bias: 0.20,
+            denoise_strength: 0.22,
+            speckle_max_area: 2,
             speckle_dark_threshold: 222,
-            sharpen_amount: 0.25,
-            ink_darken_strength: 0.24,
-            border_clean_px: 6,
-            safety_margin_px: 16,
-            deskew_max_deg: 2.0,
+            sharpen_amount: 0.22,
+            ink_darken_strength: 0.0,
+            border_clean_px: 12,
+            safety_margin_px: 20,
+            deskew_max_deg: 3.5,
             jpeg_quality: 94,
             debug_output_dir: None,
         }
@@ -222,11 +222,11 @@ pub fn enhance_scan_with_config(img: DynamicImage, cfg: &ScanEnhanceConfig) -> D
         return img;
     }
 
-    // Stage (a) Fine projection-profile deskew so tilted horizontal lines level cleanly.
+    // Stage (a) Fine projection-profile deskew (`Projection::rotate` rotates CW so `+angle_deg` levels `+deg` slant).
     let deskewed_rgb = if cfg.deskew_max_deg > 0.05 && orig_w.max(orig_h) >= 400 {
         let angle_deg = estimate_fine_skew_deg(&rgb, cfg.deskew_max_deg);
-        if angle_deg.abs() >= 0.25 {
-            rotate_rgb_white_bg(&rgb, -angle_deg)
+        if angle_deg.abs() >= 0.15 {
+            rotate_rgb_white_bg(&rgb, angle_deg)
         } else {
             rgb
         }
@@ -238,6 +238,133 @@ pub fn enhance_scan_with_config(img: DynamicImage, cfg: &ScanEnhanceConfig) -> D
     let (w_u, h_u) = deskewed_rgb.dimensions();
     let w = w_u as usize;
     let h = h_u as usize;
+    let max_dim = w.max(h);
+    let close_k = resolution_odd_kernel(max_dim, cfg.bg_kernel_ratio, 41, 141, 15);
+    let blur_k = resolution_odd_kernel(max_dim, cfg.bg_blur_ratio, 19, 81, 7);
+    let scale_factor = (max_dim as f32) / 1900.0;
+    let eff_border_px = if max_dim >= 300 && cfg.border_clean_px > 0 {
+        ((cfg.border_clean_px as f32) * scale_factor.clamp(0.45, 1.25))
+            .round()
+            .max(2.0) as usize
+    } else {
+        0
+    };
+    let eff_speckle_area = if cfg.speckle_max_area > 0 && max_dim >= 200 {
+        let scaled = ((cfg.speckle_max_area as f32) * (scale_factor * scale_factor).clamp(0.25, 1.2))
+            .round()
+            .max(1.0) as usize;
+        scaled.min(cfg.speckle_max_area.max(1))
+    } else {
+        0
+    };
+
+    if cfg.preset == ScanPreset::MagicColor {
+        // Hybrid color illumination normalization:
+        // - Fine luminance closing removes curved corner/margin shadows & table vignettes to pure #FFFFFF.
+        // - Coarse neutral-paper RGB grid preserves true color hue inside large stamps, badges & highlighters.
+        let raw = deskewed_rgb.as_raw();
+        let pixel_count = w * h;
+        let gray_luma = rgb_to_bt601_luma(raw, w, h);
+        let denoised_luma = bilateral_denoise_3x3(&gray_luma, w, h, cfg.denoise_strength);
+        let bg_fine_y = estimate_illumination_bg_replicate(&denoised_luma, w, h, close_k / 2, blur_k / 2);
+        let (bg_coarse_r, bg_coarse_g, bg_coarse_b) = estimate_color_paper_illumination_rgb(&deskewed_rgb);
+
+        let mut ch_planes = [
+            Vec::with_capacity(pixel_count),
+            Vec::with_capacity(pixel_count),
+            Vec::with_capacity(pixel_count),
+        ];
+        let mut sat_weights = vec![0.0_f32; pixel_count];
+        for (i, px) in raw.as_chunks::<3>().0.iter().enumerate() {
+            ch_planes[0].push(px[0]);
+            ch_planes[1].push(px[1]);
+            ch_planes[2].push(px[2]);
+            let r_f = f32::from(px[0]);
+            let g_f = f32::from(px[1]);
+            let b_f = f32::from(px[2]);
+            let cmax = r_f.max(g_f).max(b_f);
+            let cmin = r_f.min(g_f).min(b_f);
+            let rel_chroma = (cmax - cmin) / cmax.max(24.0);
+            // Neutral paper tracks fine local shadows; vivid ink/stamps blend smoothly toward coarse paper grid.
+            sat_weights[i] = ((rel_chroma - 0.14) / 0.22).clamp(0.0, 1.0);
+        }
+
+        let mut bg_r = vec![255u8; pixel_count];
+        let mut bg_g = vec![255u8; pixel_count];
+        let mut bg_b = vec![255u8; pixel_count];
+        for i in 0..pixel_count {
+            let cr = f32::from(bg_coarse_r[i]);
+            let cg = f32::from(bg_coarse_g[i]);
+            let cb = f32::from(bg_coarse_b[i]);
+            let cluma = (0.299 * cr + 0.587 * cg + 0.114 * cb).max(16.0);
+            let fy = f32::from(bg_fine_y[i]);
+            let fine_scale = (fy / cluma).clamp(0.55, 1.35);
+            let sw = sat_weights[i];
+            let mix_bg = |c_coarse: f32| -> u8 {
+                let fine_c = (c_coarse * fine_scale).clamp(12.0, 255.0);
+                let combined = fine_c * (1.0 - sw) + c_coarse * sw;
+                combined.round().clamp(12.0, 255.0) as u8
+            };
+            bg_r[i] = mix_bg(cr);
+            bg_g[i] = mix_bg(cg);
+            bg_b[i] = mix_bg(cb);
+        }
+        let bgs = [&bg_r, &bg_g, &bg_b];
+
+        let norm_channels: Vec<Vec<f32>> = ch_planes
+            .into_par_iter()
+            .zip(bgs.into_par_iter())
+            .map(|(plane, bg)| {
+                let denoised = bilateral_denoise_3x3(&plane, w, h, cfg.denoise_strength);
+                let mut norm = vec![0.0_f32; pixel_count];
+                for i in 0..pixel_count {
+                    norm[i] = normalize_by_background(denoised[i], bg[i]);
+                }
+                norm
+            })
+            .collect();
+
+        let mut norm_luma_u8 = vec![0u8; pixel_count];
+        for i in 0..pixel_count {
+            let y = 0.299 * norm_channels[0][i]
+                + 0.587 * norm_channels[1][i]
+                + 0.114 * norm_channels[2][i];
+            norm_luma_u8[i] = y.round().clamp(0.0, 255.0) as u8;
+        }
+        save_debug_gray(cfg.debug_output_dir.as_deref(), "04_normalized.png", w_u, h_u, &norm_luma_u8);
+
+        let eff_white = compute_adaptive_white_point(&norm_luma_u8, cfg.white_point, cfg.adaptive_white_percentile);
+        let mut mask_gray = norm_luma_u8.clone();
+        if eff_border_px > 0 {
+            clean_border_noise_strips(&mut mask_gray, w, h, eff_border_px, cfg.speckle_dark_threshold);
+        }
+        if eff_speckle_area > 0 {
+            remove_isolated_speckles(&mut mask_gray, w, h, eff_speckle_area, cfg.speckle_dark_threshold);
+        }
+        save_debug_gray(cfg.debug_output_dir.as_deref(), "05_levels.png", w_u, h_u, &mask_gray);
+
+        let mut color_out = reconstruct_color_document(
+            &norm_channels[0],
+            &norm_channels[1],
+            &norm_channels[2],
+            &norm_luma_u8,
+            &mask_gray,
+            cfg.speckle_dark_threshold,
+            w,
+            h,
+            cfg.black_point,
+            eff_white,
+            cfg.midtone_gamma,
+            cfg.midtone_bias,
+            cfg.sharpen_amount,
+        );
+        if cfg.safety_margin_px > 0 && max_dim >= 800 {
+            let eff_margin = ((cfg.safety_margin_px as f32) * scale_factor.clamp(0.5, 1.2)).round() as usize;
+            color_out = apply_safety_margin_rgb(&color_out, eff_margin, 215);
+        }
+        save_debug_rgb(cfg.debug_output_dir.as_deref(), "06_final.png", &color_out);
+        return DynamicImage::ImageRgb8(color_out);
+    }
 
     // Stage (b) ITU-R BT.601 grayscale conversion.
     let gray_u8 = rgb_to_bt601_luma(deskewed_rgb.as_raw(), w, h);
@@ -247,9 +374,6 @@ pub fn enhance_scan_with_config(img: DynamicImage, cfg: &ScanEnhanceConfig) -> D
     save_debug_gray(cfg.debug_output_dir.as_deref(), "02_denoised.png", w_u, h_u, &denoised_u8);
 
     // Stage (d) Resolution-aware replicate-border morphological closing + double separable box blur.
-    let max_dim = w.max(h);
-    let close_k = resolution_odd_kernel(max_dim, cfg.bg_kernel_ratio, 41, 91, 9);
-    let blur_k = resolution_odd_kernel(max_dim, cfg.bg_blur_ratio, 19, 61, 5);
     let bg_u8 = estimate_illumination_bg_replicate(&denoised_u8, w, h, close_k / 2, blur_k / 2);
     save_debug_gray(cfg.debug_output_dir.as_deref(), "03_background.png", w_u, h_u, &bg_u8);
 
@@ -268,26 +392,10 @@ pub fn enhance_scan_with_config(img: DynamicImage, cfg: &ScanEnhanceConfig) -> D
     save_debug_gray(cfg.debug_output_dir.as_deref(), "05_levels.png", w_u, h_u, &leveled);
 
     // Stage (f) Outer border strip cleaning & 8-connectivity isolated speckle removal.
-    let scale_factor = (max_dim as f32) / 1900.0;
-    let eff_border_px = if max_dim >= 300 && cfg.border_clean_px > 0 {
-        ((cfg.border_clean_px as f32) * scale_factor.clamp(0.45, 1.25))
-            .round()
-            .max(2.0) as usize
-    } else {
-        0
-    };
     if eff_border_px > 0 {
         clean_border_noise_strips(&mut leveled, w, h, eff_border_px, cfg.speckle_dark_threshold);
     }
 
-    let eff_speckle_area = if cfg.speckle_max_area > 0 && max_dim >= 200 {
-        let scaled = ((cfg.speckle_max_area as f32) * (scale_factor * scale_factor).clamp(0.25, 1.2))
-            .round()
-            .max(1.0) as usize;
-        scaled.min(cfg.speckle_max_area.max(1))
-    } else {
-        0
-    };
     if eff_speckle_area > 0 {
         remove_isolated_speckles(&mut leveled, w, h, eff_speckle_area, cfg.speckle_dark_threshold);
     }
@@ -301,30 +409,20 @@ pub fn enhance_scan_with_config(img: DynamicImage, cfg: &ScanEnhanceConfig) -> D
         cfg.sharpen_amount,
     );
 
-    if cfg.preset == ScanPreset::MagicColor {
-        let mut color_out = reconstruct_magic_color(&deskewed_rgb, &gray_u8, &bg_u8, &strengthened, w, h);
-        if cfg.safety_margin_px > 0 && max_dim >= 800 {
-            let eff_margin = ((cfg.safety_margin_px as f32) * scale_factor.clamp(0.5, 1.2)).round() as usize;
-            color_out = apply_safety_margin_rgb(&color_out, eff_margin, 210);
-        }
-        save_debug_rgb(cfg.debug_output_dir.as_deref(), "06_final.png", &color_out);
-        DynamicImage::ImageRgb8(color_out)
-    } else {
-        let mut gray_img = GrayImage::from_raw(w_u, h_u, strengthened)
-            .unwrap_or_else(|| GrayImage::new(w_u, h_u));
-        if cfg.safety_margin_px > 0 && max_dim >= 800 {
-            let eff_margin = ((cfg.safety_margin_px as f32) * scale_factor.clamp(0.5, 1.2)).round() as usize;
-            gray_img = apply_safety_margin_gray(&gray_img, eff_margin, 210);
-        }
-        save_debug_gray(
-            cfg.debug_output_dir.as_deref(),
-            "06_final.png",
-            gray_img.width(),
-            gray_img.height(),
-            gray_img.as_raw(),
-        );
-        DynamicImage::ImageLuma8(gray_img)
+    let mut gray_img = GrayImage::from_raw(w_u, h_u, strengthened)
+        .unwrap_or_else(|| GrayImage::new(w_u, h_u));
+    if cfg.safety_margin_px > 0 && max_dim >= 800 {
+        let eff_margin = ((cfg.safety_margin_px as f32) * scale_factor.clamp(0.5, 1.2)).round() as usize;
+        gray_img = apply_safety_margin_gray(&gray_img, eff_margin, 210);
     }
+    save_debug_gray(
+        cfg.debug_output_dir.as_deref(),
+        "06_final.png",
+        gray_img.width(),
+        gray_img.height(),
+        gray_img.as_raw(),
+    );
+    DynamicImage::ImageLuma8(gray_img)
 }
 
 /// Maps `0..=255` normalized luma cleanly with white-point clip, black-point crush, and smooth gamma curve.
@@ -597,6 +695,243 @@ pub fn estimate_illumination_bg_replicate(
     box_blur_replicate(&pass1, w, h, r1)
 }
 
+/// Jointly estimates the neutral white-paper illumination field `(bg_r, bg_g, bg_b)` via a coarse
+/// neutral-paper grid + sparse Laplacian diffusion so colored stamps/logos/highlighters are never bleached.
+fn estimate_color_paper_illumination_rgb(rgb: &RgbImage) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (w_u, h_u) = rgb.dimensions();
+    let w = w_u as usize;
+    let h = h_u as usize;
+    if w < 4 || h < 4 {
+        let mut r = Vec::with_capacity(w * h);
+        let mut g = Vec::with_capacity(w * h);
+        let mut b = Vec::with_capacity(w * h);
+        for px in rgb.as_raw().as_chunks::<3>().0 {
+            r.push(px[0].max(1));
+            g.push(px[1].max(1));
+            b.push(px[2].max(1));
+        }
+        return (r, g, b);
+    }
+
+    let gw = (w / 16).clamp(18, 48);
+    let gh = (h / 16).clamp(18, 48);
+    let cell_n = gw * gh;
+
+    #[derive(Clone, Copy)]
+    struct PaperCell {
+        score: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        valid: bool,
+    }
+
+    // Track both paper whiteness maxima and peak neutral cell score per coarse cell.
+    let mut cells = vec![
+        PaperCell {
+            score: -1000.0,
+            r: 255.0,
+            g: 255.0,
+            b: 255.0,
+            valid: false,
+        };
+        cell_n
+    ];
+
+    for cy in 0..gh {
+        let y0 = (cy * h) / gh;
+        let y1 = (((cy + 1) * h) / gh).max(y0 + 1).min(h);
+        for cx in 0..gw {
+            let x0 = (cx * w) / gw;
+            let x1 = (((cx + 1) * w) / gw).max(x0 + 1).min(w);
+
+            // Sample top neutral-bright pixels cleanly using percentile of (min_rgb - 1.4 * chroma).
+            let mut candidates: Vec<(f32, f32, f32, f32)> = Vec::new();
+            let step_y = ((y1 - y0) / 8).max(1);
+            let step_x = ((x1 - x0) / 8).max(1);
+            for y in (y0..y1).step_by(step_y) {
+                for x in (x0..x1).step_by(step_x) {
+                    let px = rgb.get_pixel(x as u32, y as u32).0;
+                    let rf = f32::from(px[0]);
+                    let gf = f32::from(px[1]);
+                    let bf = f32::from(px[2]);
+                    let cmax = rf.max(gf).max(bf);
+                    let cmin = rf.min(gf).min(bf);
+                    let chroma = cmax - cmin;
+                    let rel_chroma = chroma / cmax.max(24.0);
+                    // Exclude vivid color patches (logos, stamps, blue/red ink, highlighters) from paper surface.
+                    if rel_chroma <= 0.34 {
+                        let score = cmin - 1.2 * chroma;
+                        candidates.push((score, rf, gf, bf));
+                    }
+                }
+            }
+
+            if !candidates.is_empty() {
+                candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let take = (candidates.len() / 3).clamp(1, 8);
+                let (mut sr, mut sg, mut sb, mut ss) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+                for &(sc, rf, gf, bf) in candidates.iter().take(take) {
+                    ss += sc;
+                    sr += rf;
+                    sg += gf;
+                    sb += bf;
+                }
+                let denom = take as f32;
+                let avg_r = sr / denom;
+                let avg_g = sg / denom;
+                let avg_b = sb / denom;
+                cells[cy * gw + cx] = PaperCell {
+                    score: ss / denom,
+                    r: avg_r,
+                    g: avg_g,
+                    b: avg_b,
+                    valid: true,
+                };
+            }
+        }
+    }
+
+    // Drop outlier dark cells that sit inside solid neutral dark blocks (< 42% of global bright paper).
+    let mut scores: Vec<f32> = cells.iter().filter(|c| c.valid).map(|c| c.score).collect();
+    if !scores.is_empty() {
+        scores.sort_by(|a, b| b.total_cmp(a));
+        let p_hi = scores[(scores.len() / 10).min(scores.len() - 1)].max(40.0);
+        let floor = p_hi * 0.42;
+        for c in &mut cells {
+            if c.valid && c.score < floor {
+                c.valid = false;
+            }
+        }
+    }
+
+    // Fallback global neutral paper if the whole frame lacked neutral regions.
+    let mut cur_r = vec![255.0_f32; cell_n];
+    let mut cur_g = vec![255.0_f32; cell_n];
+    let mut cur_b = vec![255.0_f32; cell_n];
+    let mut fixed = vec![false; cell_n];
+
+    let mut valid_count = 0_usize;
+    let (mut sum_r, mut sum_g, mut sum_b) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for (i, c) in cells.iter().enumerate() {
+        if c.valid {
+            cur_r[i] = c.r;
+            cur_g[i] = c.g;
+            cur_b[i] = c.b;
+            fixed[i] = true;
+            sum_r += c.r;
+            sum_g += c.g;
+            sum_b += c.b;
+            valid_count += 1;
+        }
+    }
+    if valid_count > 0 {
+        let mr = sum_r / (valid_count as f32);
+        let mg = sum_g / (valid_count as f32);
+        let mb = sum_b / (valid_count as f32);
+        for i in 0..cell_n {
+            if !fixed[i] {
+                cur_r[i] = mr;
+                cur_g[i] = mg;
+                cur_b[i] = mb;
+            }
+        }
+    }
+
+    // Propagate smooth paper illumination into masked cells (logos/stamps/boxes) & gently smooth transitions.
+    let mut nxt_r = cur_r.clone();
+    let mut nxt_g = cur_g.clone();
+    let mut nxt_b = cur_b.clone();
+    for iter in 0..32 {
+        for cy in 0..gh {
+            for cx in 0..gw {
+                let idx = cy * gw + cx;
+                // Keep measured paper illumination anchored strongly during early sweeps, then smooth gently.
+                if fixed[idx] && iter < 24 {
+                    nxt_r[idx] = cur_r[idx];
+                    nxt_g[idx] = cur_g[idx];
+                    nxt_b[idx] = cur_b[idx];
+                    continue;
+                }
+                let mut wr = 0.0_f32;
+                let mut wg = 0.0_f32;
+                let mut wb = 0.0_f32;
+                let mut wt = 0.0_f32;
+                for dy in -1_isize..=1 {
+                    let ny = (cy as isize + dy).clamp(0, (gh as isize) - 1) as usize;
+                    for dx in -1_isize..=1 {
+                        let nx = (cx as isize + dx).clamp(0, (gw as isize) - 1) as usize;
+                        let nidx = ny * gw + nx;
+                        let w_k = if dx == 0 && dy == 0 {
+                            if fixed[idx] { 6.0 } else { 0.5 }
+                        } else if dx == 0 || dy == 0 {
+                            2.0
+                        } else {
+                            1.0
+                        };
+                        wr += cur_r[nidx] * w_k;
+                        wg += cur_g[nidx] * w_k;
+                        wb += cur_b[nidx] * w_k;
+                        wt += w_k;
+                    }
+                }
+                if wt > 0.0 {
+                    nxt_r[idx] = wr / wt;
+                    nxt_g[idx] = wg / wt;
+                    nxt_b[idx] = wb / wt;
+                }
+            }
+        }
+        cur_r.copy_from_slice(&nxt_r);
+        cur_g.copy_from_slice(&nxt_g);
+        cur_b.copy_from_slice(&nxt_b);
+    }
+
+    // Smooth bilinear upscale from coarse grid centers to full (w, h).
+    let sample_grid = |grid: &[f32], x: usize, y: usize| -> u8 {
+        let gx_f = if w > 1 {
+            ((x as f32) + 0.5) * (gw as f32) / (w as f32) - 0.5
+        } else {
+            0.0
+        }
+        .clamp(0.0, (gw.saturating_sub(1)) as f32);
+        let gy_f = if h > 1 {
+            ((y as f32) + 0.5) * (gh as f32) / (h as f32) - 0.5
+        } else {
+            0.0
+        }
+        .clamp(0.0, (gh.saturating_sub(1)) as f32);
+
+        let x0 = (gx_f.floor() as usize).min(gw - 1);
+        let y0 = (gy_f.floor() as usize).min(gh - 1);
+        let x1 = (x0 + 1).min(gw - 1);
+        let y1 = (y0 + 1).min(gh - 1);
+        let tx = gx_f - (x0 as f32);
+        let ty = gy_f - (y0 as f32);
+
+        let v00 = grid[y0 * gw + x0];
+        let v10 = grid[y0 * gw + x1];
+        let v01 = grid[y1 * gw + x0];
+        let v11 = grid[y1 * gw + x1];
+        let top = v00 * (1.0 - tx) + v10 * tx;
+        let bot = v01 * (1.0 - tx) + v11 * tx;
+        (top * (1.0 - ty) + bot * ty).round().clamp(8.0, 255.0) as u8
+    };
+
+    let mut out_r = vec![255u8; w * h];
+    let mut out_g = vec![255u8; w * h];
+    let mut out_b = vec![255u8; w * h];
+    for y in 0..h {
+        let row_off = y * w;
+        for x in 0..w {
+            out_r[row_off + x] = sample_grid(&cur_r, x, y);
+            out_g[row_off + x] = sample_grid(&cur_g, x, y);
+            out_b[row_off + x] = sample_grid(&cur_b, x, y);
+        }
+    }
+    (out_r, out_g, out_b)
+}
+
 fn divide_normalize(denoised: &[u8], bg: &[u8]) -> (Vec<f32>, Vec<u8>) {
     let len = denoised.len();
     let mut norm_f = vec![0.0_f32; len];
@@ -673,7 +1008,7 @@ fn clean_border_noise_strips(
         return;
     }
     let total = w * h;
-    let rim = border_px.min(3);
+    let rim = border_px.min(5);
     for y in 0..h {
         for x in 0..w {
             let dist = x.min(w - 1 - x).min(y).min(h - 1 - y);
@@ -1012,46 +1347,144 @@ fn strengthen_ink_strokes(
     out
 }
 
-fn reconstruct_magic_color(
-    rgb: &RgbImage,
-    orig_gray: &[u8],
-    bg: &[u8],
-    final_gray: &[u8],
+#[allow(clippy::too_many_arguments)]
+fn reconstruct_color_document(
+    norm_r: &[f32],
+    norm_g: &[f32],
+    norm_b: &[f32],
+    orig_norm_luma_u8: &[u8],
+    cleaned_mask: &[u8],
+    speckle_dark_thresh: u8,
     w: usize,
     h: usize,
+    black_point: f32,
+    white_point: f32,
+    midtone_gamma: f32,
+    midtone_bias: f32,
+    sharpen_amount: f32,
 ) -> RgbImage {
-    let raw = rgb.as_raw();
-    let mut out = vec![255u8; w * h * 3];
-    out.par_chunks_mut(w * 3).enumerate().for_each(|(y, dst_row)| {
-        for x in 0..w {
-            let i = y * w + x;
-            let idx = i * 3;
-            let ty = f32::from(final_gray[i]);
-            if ty >= 252.0 {
-                dst_row[x * 3] = 255;
-                dst_row[x * 3 + 1] = 255;
-                dst_row[x * 3 + 2] = 255;
-                continue;
+    let mut rgb_buf = vec![255u8; w * h * 3];
+    rgb_buf
+        .par_chunks_mut(w * 3)
+        .enumerate()
+        .for_each(|(y, dst_row)| {
+            let row_off = y * w;
+            for x in 0..w {
+                let i = row_off + x;
+                // Pixels explicitly erased by border-strip / isolated-speckle cleaning always snap to pure #FFFFFF.
+                if cleaned_mask[i] == 255 && orig_norm_luma_u8[i] < speckle_dark_thresh {
+                    dst_row[x * 3] = 255;
+                    dst_row[x * 3 + 1] = 255;
+                    dst_row[x * 3 + 2] = 255;
+                    continue;
+                }
+                let r = norm_r[i];
+                let g = norm_g[i];
+                let b = norm_b[i];
+                let ny = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 255.0);
+                let cmax = r.max(g).max(b);
+                let cmin = r.min(g).min(b);
+                let chroma = (cmax - cmin).max(0.0);
+
+                // Neutral bright paper pixels snap cleanly to pure #FFFFFF.
+                let neutral = (1.0 - ((chroma - 14.0) / 24.0).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                if cleaned_mask[i] >= 254 && ny >= white_point * 0.92 && neutral >= 0.72 {
+                    dst_row[x * 3] = 255;
+                    dst_row[x * 3 + 1] = 255;
+                    dst_row[x * 3 + 2] = 255;
+                    continue;
+                }
+
+                // Saturation weight protects vivid ink/logos/highlights from collapsing to black or gray.
+                let sat_w = ((chroma - 16.0) / 36.0).clamp(0.0, 1.0);
+                let eff_bp = black_point * (1.0 - 0.58 * sat_w);
+                let eff_gamma = midtone_gamma * (1.0 - sat_w) + 1.15 * sat_w;
+                let eff_bias = midtone_bias * (1.0 - 0.5 * sat_w);
+                let ty = f32::from(map_levels_value(ny, eff_bp, white_point, eff_gamma, eff_bias));
+
+                let paper_mix = if ny >= white_point {
+                    neutral
+                } else if ny >= white_point - 14.0 {
+                    let bright_t = (ny - (white_point - 14.0)) / 14.0;
+                    neutral * bright_t * bright_t * (3.0 - 2.0 * bright_t)
+                } else {
+                    0.0
+                };
+
+                // Dampen faint JPEG chromatic fringe on black neutral letters while boosting colored ink/logos.
+                let chroma_scale = if chroma < 14.0 {
+                    0.35 + 0.65 * ((chroma / 14.0).powi(2))
+                } else {
+                    1.14
+                };
+                let luma_scale = (ty / ny.max(12.0)).clamp(0.0, 1.65);
+
+                let map_ch = |c: f32| -> u8 {
+                    let rel = ty + (c - ny) * chroma_scale * (0.45 + 0.55 * luma_scale);
+                    let blended = rel * (1.0 - paper_mix) + 255.0 * paper_mix;
+                    blended.round().clamp(0.0, 255.0) as u8
+                };
+
+                dst_row[x * 3] = map_ch(r);
+                dst_row[x * 3 + 1] = map_ch(g);
+                dst_row[x * 3 + 2] = map_ch(b);
             }
-            let bg_v = f32::from(bg[i]).max(1.0);
-            let nr = (f32::from(raw[idx]) * 255.0 / bg_v).clamp(0.0, 255.0);
-            let ng = (f32::from(raw[idx + 1]) * 255.0 / bg_v).clamp(0.0, 255.0);
-            let nb = (f32::from(raw[idx + 2]) * 255.0 / bg_v).clamp(0.0, 255.0);
-            let ny = (f32::from(orig_gray[i]) * 255.0 / bg_v).clamp(0.0, 255.0);
-            let sat = 1.25 * (1.0 - ty / 255.0).clamp(0.0, 1.0);
-            dst_row[x * 3] = (ty + (nr - ny) * sat).round().clamp(0.0, 255.0) as u8;
-            dst_row[x * 3 + 1] = (ty + (ng - ny) * sat).round().clamp(0.0, 255.0) as u8;
-            dst_row[x * 3 + 2] = (ty + (nb - ny) * sat).round().clamp(0.0, 255.0) as u8;
-        }
-    });
-    RgbImage::from_raw(w as u32, h as u32, out).unwrap_or_else(|| rgb.clone())
+        });
+
+    let sharp = sharpen_amount.clamp(0.0, 1.2);
+    if sharp <= 0.01 || w < 3 || h < 3 {
+        return RgbImage::from_raw(w as u32, h as u32, rgb_buf)
+            .unwrap_or_else(|| RgbImage::new(w as u32, h as u32));
+    }
+
+    // Gentle luminance-only unsharp mask for razor-sharp printed Word typography without halo artifacts.
+    let mut lumas = vec![0.0_f32; w * h];
+    for i in 0..(w * h) {
+        let p = &rgb_buf[i * 3..i * 3 + 3];
+        lumas[i] = 0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]);
+    }
+    let mut final_buf = rgb_buf.clone();
+    final_buf
+        .par_chunks_mut(w * 3)
+        .enumerate()
+        .for_each(|(y, dst_row)| {
+            let ym1 = y.saturating_sub(1);
+            let yp1 = (y + 1).min(h - 1);
+            for x in 0..w {
+                let xm1 = x.saturating_sub(1);
+                let xp1 = (x + 1).min(w - 1);
+                let c_l = lumas[y * w + x];
+                if c_l >= 252.5 {
+                    continue;
+                }
+                let blur = (lumas[ym1 * w + xm1]
+                    + 2.0 * lumas[ym1 * w + x]
+                    + lumas[ym1 * w + xp1]
+                    + 2.0 * lumas[y * w + xm1]
+                    + 4.0 * c_l
+                    + 2.0 * lumas[y * w + xp1]
+                    + lumas[yp1 * w + xm1]
+                    + 2.0 * lumas[yp1 * w + x]
+                    + lumas[yp1 * w + xp1])
+                    / 16.0;
+                let delta = sharp * (c_l - blur);
+                let idx = (y * w + x) * 3;
+                for c in 0..3 {
+                    let v = f32::from(rgb_buf[idx + c]) + delta;
+                    dst_row[x * 3 + c] = v.round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        });
+
+    RgbImage::from_raw(w as u32, h as u32, final_buf)
+        .unwrap_or_else(|| RgbImage::new(w as u32, h as u32))
 }
 
-/// Estimates fine page tilt (`[-max_deg, +max_deg]`) by maximizing horizontal row-projection energy.
+/// Estimates fine page tilt (`[-max_deg, +max_deg]`) by maximizing horizontal row-projection energy at high proxy res.
 fn estimate_fine_skew_deg(rgb: &RgbImage, max_deg: f32) -> f32 {
     let (w, h) = rgb.dimensions();
     let max_side = w.max(h);
-    let scale = (320.0 / (max_side as f32)).min(1.0);
+    let scale = (640.0 / (max_side as f32)).min(1.0);
     let pw = ((w as f32) * scale).round().max(32.0) as usize;
     let ph = ((h as f32) * scale).round().max(32.0) as usize;
 
@@ -1077,13 +1510,12 @@ fn estimate_fine_skew_deg(rgb: &RgbImage, max_deg: f32) -> f32 {
     let cx = (pw as f32) * 0.5;
     let cy = (ph as f32) * 0.5;
 
-    // Emphasize thin horizontal edges (ruled lines + text horizontal strokes).
     let mut edge_weight = vec![0.0_f32; pw * ph];
     for y in 1..ph - 1 {
         for x in x0..x1 {
             let dv = (proxy[(y + 1) * pw + x] - proxy[(y - 1) * pw + x]).abs();
             let dark = (205.0 - proxy[y * pw + x]).max(0.0);
-            edge_weight[y * pw + x] = (dv * 0.7 + dark * 0.5).clamp(0.0, 255.0);
+            edge_weight[y * pw + x] = (dv * 0.75 + dark * 0.45).clamp(0.0, 255.0);
         }
     }
 
@@ -1111,13 +1543,13 @@ fn estimate_fine_skew_deg(rgb: &RgbImage, max_deg: f32) -> f32 {
     let zero_score = score_angle(0.0);
     let mut best_deg = 0.0_f32;
     let mut best_score = zero_score;
-    let step = 0.15_f32;
-    let steps = (max_deg / step).round() as isize;
-    for k in -steps..=steps {
+    let coarse_step = 0.20_f32;
+    let coarse_steps = (max_deg / coarse_step).round() as isize;
+    for k in -coarse_steps..=coarse_steps {
         if k == 0 {
             continue;
         }
-        let deg = (k as f32) * step;
+        let deg = (k as f32) * coarse_step;
         let sc = score_angle(deg);
         if sc > best_score {
             best_score = sc;
@@ -1125,7 +1557,18 @@ fn estimate_fine_skew_deg(rgb: &RgbImage, max_deg: f32) -> f32 {
         }
     }
 
-    if best_score > zero_score * 1.035 {
+    // Fine 0.05-degree polish around best coarse peak for crisp horizontal alignment.
+    let center = best_deg;
+    for k in -3..=3 {
+        let deg = (center + (k as f32) * 0.05).clamp(-max_deg, max_deg);
+        let sc = score_angle(deg);
+        if sc > best_score {
+            best_score = sc;
+            best_deg = deg;
+        }
+    }
+
+    if best_score > zero_score * 1.010 && best_deg.abs() >= 0.15 {
         best_deg
     } else {
         0.0
@@ -1248,7 +1691,43 @@ where
         0
     };
 
-    [left_pad, 0, top_pad, 0]
+    let mut right_nearest = safety_px;
+    let mut right_hits = 0usize;
+    for y in (h / 12)..((h * 11) / 12) {
+        for dx in 2..safety_px {
+            let x = w.saturating_sub(1).saturating_sub(dx);
+            if is_dark(x, y) {
+                right_hits += 1;
+                right_nearest = right_nearest.min(dx);
+                break;
+            }
+        }
+    }
+    let right_pad = if right_hits >= min_ink_hits && right_nearest < safety_px {
+        safety_px - right_nearest
+    } else {
+        0
+    };
+
+    let mut bot_nearest = safety_px;
+    let mut bot_hits = 0usize;
+    for x in (w / 12)..((w * 11) / 12) {
+        for dy in 2..safety_px {
+            let y = h.saturating_sub(1).saturating_sub(dy);
+            if is_dark(x, y) {
+                bot_hits += 1;
+                bot_nearest = bot_nearest.min(dy);
+                break;
+            }
+        }
+    }
+    let bot_pad = if bot_hits >= min_ink_hits && bot_nearest < safety_px {
+        safety_px - bot_nearest
+    } else {
+        0
+    };
+
+    [left_pad, right_pad, top_pad, bot_pad]
 }
 
 fn save_debug_gray(dir: Option<&Path>, file_name: &str, w: u32, h: u32, buf: &[u8]) {
@@ -1378,5 +1857,98 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(dir);
         Ok(())
+    }
+
+    #[test]
+    fn magic_color_preserves_blue_red_yellow_inks_on_clean_white_paper() {
+        let (w, h) = (180u32, 180u32);
+        // Simulate shadowed warm halogen paper gradient
+        let mut img = RgbImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let shade = 1.0 - (x as f32 / 420.0) - (y as f32 / 520.0);
+                let r = (225.0 * shade).round() as u8;
+                let g = (214.0 * shade).round() as u8;
+                let b = (192.0 * shade).round() as u8;
+                img.put_pixel(x, y, Rgb([r, g, b]));
+            }
+        }
+        // Red stamp block
+        for y in 30..46 {
+            for x in 30..70 {
+                img.put_pixel(x, y, Rgb([195, 42, 38]));
+            }
+        }
+        // Blue signature line
+        for y in 80..86 {
+            for x in 35..130 {
+                img.put_pixel(x, y, Rgb([28, 76, 178]));
+            }
+        }
+        // Bright yellow highlighter band
+        for y in 120..134 {
+            for x in 35..140 {
+                img.put_pixel(x, y, Rgb([210, 198, 62]));
+            }
+        }
+
+        let cfg = ScanEnhanceConfig::magic_color();
+        let out = enhance_scan_with_config(DynamicImage::ImageRgb8(img), &cfg).to_rgb8();
+
+        // Corner shadowed warm paper should normalize cleanly to pure white #FFFFFF.
+        let paper_corner = out.get_pixel(15, 15).0;
+        assert!(
+            paper_corner[0] >= 250 && paper_corner[1] >= 250 && paper_corner[2] >= 250,
+            "paper corner did not normalize to white: {paper_corner:?}"
+        );
+
+        // Red stamp stays distinctly red.
+        let red_px = out.get_pixel(50, 38).0;
+        assert!(
+            u16::from(red_px[0]) > u16::from(red_px[1]) + 80
+                && u16::from(red_px[0]) > u16::from(red_px[2]) + 80,
+            "red stamp lost hue: {red_px:?}"
+        );
+
+        // Blue signature stays distinctly blue.
+        let blue_px = out.get_pixel(80, 83).0;
+        assert!(
+            u16::from(blue_px[2]) > u16::from(blue_px[0]) + 80
+                && u16::from(blue_px[2]) > u16::from(blue_px[1]) + 40,
+            "blue ink lost hue: {blue_px:?}"
+        );
+
+        // Yellow highlighter stays vividly yellow (high R & G, > 90 chroma over B) and is not bleached white.
+        let yellow_px = out.get_pixel(80, 127).0;
+        assert!(
+            yellow_px[0] > 200
+                && yellow_px[1] > 180
+                && u16::from(yellow_px[0]) > u16::from(yellow_px[2]) + 90,
+            "yellow highlight lost/bleached: {yellow_px:?}"
+        );
+    }
+
+    #[test]
+    fn fine_deskew_straightens_tilted_ruled_lines_without_inversion() {
+        let (w, h) = (500u32, 500u32);
+        let mut img = RgbImage::from_pixel(w, h, Rgb([240, 240, 240]));
+        // Draw parallel horizontal ruled lines tilted counter-clockwise by +2.0 deg
+        let slope = 2.0_f32.to_radians().tan();
+        for base_y in (80..420).step_by(40) {
+            for x in 50..450 {
+                let y = (base_y as f32 - (x as f32 - 250.0) * slope).round() as i32;
+                for dy in -1..=1 {
+                    let yy = y + dy;
+                    if yy >= 0 && yy < h as i32 {
+                        img.put_pixel(x, yy as u32, Rgb([20, 20, 20]));
+                    }
+                }
+            }
+        }
+        let detected = estimate_fine_skew_deg(&img, 3.5);
+        assert!(detected > 1.4 && detected < 2.6, "expected ~+2.0 deg skew, got {detected}");
+        let straightened = rotate_rgb_white_bg(&img, detected);
+        let residual = estimate_fine_skew_deg(&straightened, 3.5);
+        assert!(residual.abs() <= 0.25, "residual tilt should be near zero, got {residual}");
     }
 }

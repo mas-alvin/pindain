@@ -25,6 +25,7 @@ struct PreparedImport {
     preview_url: String,
     orig_preview_url: Option<String>,
     orig_dims: (u32, u32),
+    proc_dims: (u32, u32),
     all_docs: Vec<Document>,
 }
 
@@ -91,6 +92,9 @@ fn prepare_studio_payload(
     let orig_dims = image::load_from_memory(&orig_bytes)
         .map(|im| im.dimensions())
         .unwrap_or((600, 800));
+    let proc_dims = image::load_from_memory(&png_bytes)
+        .map(|im| im.dimensions())
+        .unwrap_or(orig_dims);
     let orig_preview_url = Some(services.processor.to_preview_data_url(&orig_bytes, 1000));
     let all_docs = services.reload_documents(sort_order).unwrap_or_default();
     PreparedImport {
@@ -100,6 +104,7 @@ fn prepare_studio_payload(
         preview_url,
         orig_preview_url,
         orig_dims,
+        proc_dims,
         all_docs,
     }
 }
@@ -316,6 +321,7 @@ async fn finish_prepared_and_ocr(
         st.ocr_session.preview_data_url = Some(prepared.preview_url);
         st.ocr_session.orig_preview_data_url = prepared.orig_preview_url;
         st.ocr_session.orig_dimensions = prepared.orig_dims;
+        st.ocr_session.processed_dimensions = prepared.proc_dims;
         st.ocr_session.crop_quad = quad;
         st.ocr_session.crop_editing = false;
         st.ocr_session.active_corner_idx = None;
@@ -373,20 +379,23 @@ pub fn open_document_in_studio(
                 .cloned()
                 .ok_or_else(|| AppError::NotFound("Document has no pages".into()))?;
             let png_bytes = svc_bg.read_page_bytes(&first_page)?;
+            let proc_dims = image::load_from_memory(&png_bytes)
+                .map(|im| im.dimensions())
+                .unwrap_or((600, 800));
             let preview_url = svc_bg.processor.to_preview_data_url(&png_bytes, 1400);
             let orig_bytes = svc_bg
                 .read_original_page_bytes(&first_page)
                 .unwrap_or(png_bytes);
             let orig_dims = image::load_from_memory(&orig_bytes)
                 .map(|im| im.dimensions())
-                .unwrap_or((600, 800));
+                .unwrap_or(proc_dims);
             let orig_url = Some(svc_bg.processor.to_preview_data_url(&orig_bytes, 1000));
-            Ok((pages, first_page, preview_url, orig_url, orig_dims))
+            Ok((pages, first_page, preview_url, orig_url, orig_dims, proc_dims))
         })
         .await;
 
         match res {
-            Ok(Ok((pages, first_page, preview_url, orig_url, orig_dims))) => {
+            Ok(Ok((pages, first_page, preview_url, orig_url, orig_dims, proc_dims))) => {
                 let mut st = state.write();
                 st.selected_document_id = Some(doc_id.clone());
                 st.active_pages = pages;
@@ -396,6 +405,7 @@ pub fn open_document_in_studio(
                 st.ocr_session.preview_data_url = Some(preview_url);
                 st.ocr_session.orig_preview_data_url = orig_url;
                 st.ocr_session.orig_dimensions = orig_dims;
+                st.ocr_session.processed_dimensions = proc_dims;
                 st.ocr_session.crop_quad = first_page.crop_quad;
                 st.ocr_session.crop_editing = false;
                 st.ocr_session.active_corner_idx = None;
@@ -473,20 +483,24 @@ pub fn apply_studio_quad_crop(
                 filter,
                 &settings,
             )?;
+            let proc_dims = image::load_from_memory(&png_bytes)
+                .map(|im| im.dimensions())
+                .unwrap_or((600, 800));
             let url = svc_bg.processor.to_preview_data_url(&png_bytes, 1400);
             let docs = svc_bg.reload_documents(sort_order)?;
-            Ok((page, url, docs, ai_report))
+            Ok((page, url, proc_dims, docs, ai_report))
         })
         .await;
 
         match res {
-            Ok(Ok((updated_page, url, docs, ai_report))) => {
+            Ok(Ok((updated_page, url, proc_dims, docs, ai_report))) => {
                 let mut st = state.write();
                 st.ocr_session.is_loading = false;
                 st.ocr_session.rotation_deg = updated_page.rotation_deg;
                 st.ocr_session.crop_quad = updated_page.crop_quad;
                 st.ocr_session.filter = updated_page.filter_mode;
                 st.ocr_session.last_ai_report = ai_report;
+                st.ocr_session.processed_dimensions = proc_dims;
                 st.ocr_session.preview_data_url = Some(url);
                 st.ocr_session.image_base64 = None;
                 st.documents = docs;
@@ -797,4 +811,124 @@ pub fn import_local_ai_asset(
             show_error_toast(state, title, err.to_string());
         }
     });
+}
+
+/// Runs OCR on the active document page in ResultStudio (downloads lightweight ONNX OCR pack first if absent).
+pub fn run_or_install_studio_ocr(services: Arc<AppServices>, mut state: Signal<AppState>) {
+    let (page_opt, settings, status) = {
+        let st = state.read();
+        (
+            st.active_pages.first().cloned(),
+            st.settings.clone(),
+            services.ai_runtime.engine_status(),
+        )
+    };
+    let Some(page) = page_opt else {
+        return;
+    };
+
+    if settings.offline_mode && !status.is_offline_ocr_ready() {
+        spawn_forever(async move {
+            let notice_title = state.read().strings().notice.to_string();
+            if !status.runtime_installed {
+                state.write().ai_status.runtime_downloading = true;
+                state.write().ai_status.active_download_label =
+                    Some("Downloading ONNX Runtime (0%)...".into());
+                if let Err(err) = services
+                    .ai_runtime
+                    .download_runtime(|pct| {
+                        state.write().ai_status.active_download_label =
+                            Some(format!("Downloading ONNX Runtime ({pct}%)..."));
+                    })
+                    .await
+                {
+                    state.write().ai_status = services.ai_runtime.engine_status();
+                    show_error_toast(state, notice_title, err.to_string());
+                    return;
+                }
+            }
+
+            for model_id in [AiModelId::OcrDetV3, AiModelId::OcrRecLatin] {
+                let model_state = services.ai_runtime.engine_status().model_state(model_id);
+                if !matches!(
+                    model_state,
+                    crate::models::AiPackInstallState::InstalledVerified
+                ) {
+                    let label = model_id.spec().title;
+                    state.write().ai_status.runtime_downloading = true;
+                    state.write().ai_status.active_download_label =
+                        Some(format!("Downloading {label} (0%)..."));
+                    if let Err(err) = services
+                        .ai_runtime
+                        .download_model(model_id, |pct| {
+                            state.write().ai_status.active_download_label =
+                                Some(format!("Downloading {label} ({pct}%)..."));
+                        })
+                        .await
+                    {
+                        state.write().ai_status = services.ai_runtime.engine_status();
+                        show_error_toast(state, notice_title, err.to_string());
+                        return;
+                    }
+                }
+            }
+
+            state.write().ai_status = services.ai_runtime.engine_status();
+            execute_studio_ocr(services, state, page, settings).await;
+        });
+    } else {
+        spawn_forever(async move {
+            execute_studio_ocr(services, state, page, settings).await;
+        });
+    }
+}
+
+async fn execute_studio_ocr(
+    services: Arc<AppServices>,
+    mut state: Signal<AppState>,
+    page: DocumentPage,
+    settings: crate::models::AppSettings,
+) {
+    state.write().ocr_session.is_loading = true;
+    let svc_read = services.clone();
+    let page_id = page.id.clone();
+    let doc_id = page.document_id.clone();
+    let png_res = tokio::task::spawn_blocking(move || svc_read.read_page_bytes(&page)).await;
+
+    let png_bytes = match png_res {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => {
+            state.write().ocr_session.is_loading = false;
+            let title = state.read().strings().notice.to_string();
+            show_error_toast(state, title, err.to_string());
+            return;
+        }
+        Err(join_err) => {
+            state.write().ocr_session.is_loading = false;
+            let title = state.read().strings().notice.to_string();
+            show_error_toast(state, title, format!("Worker failed: {join_err}"));
+            return;
+        }
+    };
+
+    match services.run_ocr(&png_bytes, &settings).await {
+        Ok(resp) => {
+            let text = resp.to_plain_text();
+            let _ = services
+                .storage
+                .update_page_ocr_text(&page_id, &doc_id, &text);
+            let mut st = state.write();
+            st.ocr_session.is_loading = false;
+            st.ocr_session.ocr_result = resp;
+            st.ocr_session.editable_text = text.clone();
+            if let Some(p) = st.active_pages.first_mut() {
+                p.ocr_text = text;
+            }
+        }
+        Err(err) => {
+            state.write().ocr_session.is_loading = false;
+            let title = state.read().strings().notice.to_string();
+            show_error_toast(state, title, err.to_string());
+        }
+    }
 }

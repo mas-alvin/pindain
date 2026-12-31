@@ -1270,16 +1270,16 @@ impl PureRustImageProcessor {
     fn upscale_for_scan_clarity(img: DynamicImage) -> DynamicImage {
         let (w, h) = img.dimensions();
         let long_edge = w.max(h);
-        if !(520..1600).contains(&long_edge) {
+        if !(500..1950).contains(&long_edge) {
             return img;
         }
-        let scale = (1900.0_f32 / (long_edge as f32)).clamp(1.0, 2.55);
+        let scale = (2200.0_f32 / (long_edge as f32)).clamp(1.0, 2.65);
         let new_w = ((w as f32) * scale).round().max(1.0) as u32;
         let new_h = ((h as f32) * scale).round().max(1.0) as u32;
         if new_w <= w && new_h <= h {
             return img;
         }
-        img.resize_exact(new_w, new_h, FilterType::CatmullRom)
+        img.resize_exact(new_w, new_h, FilterType::Lanczos3)
     }
 
     /// Runs warp + rotation returning an `RgbImage` ready for neural or classical enhancement.

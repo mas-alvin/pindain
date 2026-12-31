@@ -23,7 +23,7 @@ pub struct OcrParagraphResponse {
 }
 
 impl OcrParagraphResponse {
-    /// Joins paragraph blocks into newline-separated plain text for clipboard or editor display.
+    /// Joins paragraph blocks into newline-separated plain text with blank lines between paragraphs.
     pub fn to_plain_text(&self) -> String {
         self.position_detail
             .iter()
@@ -31,12 +31,14 @@ impl OcrParagraphResponse {
                 block
                     .lines
                     .iter()
-                    .map(|line| line.text.as_str())
-                    .collect::<String>()
+                    .map(|line| line.text.trim_end())
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n")
             })
             .filter(|p| !p.is_empty())
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n\n")
     }
 }
 

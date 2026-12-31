@@ -85,6 +85,7 @@ pub struct ActiveOcrSession {
     pub preview_data_url: Option<String>,
     pub orig_preview_data_url: Option<String>,
     pub orig_dimensions: (u32, u32),
+    pub processed_dimensions: (u32, u32),
     pub crop_quad: QuadPoints,
     pub crop_editing: bool,
     pub active_corner_idx: Option<usize>,

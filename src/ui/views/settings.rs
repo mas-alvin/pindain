@@ -170,13 +170,20 @@ pub fn SettingsView(mut state: Signal<AppState>) -> Element {
                                 "100% local CPU inference · No server uploads · SHA-256 verified weights"
                             }
                         }
-                        if ai_status.is_magic_pro_ready() {
-                            span { style: "font-size:11px; font-weight:700; color:#008765; background:#E6F8F3; padding:4px 10px; border-radius:999px;",
-                                "Core Ready (Offline)"
+                        div { style: "display:flex; flex-wrap:wrap; gap:6px; align-items:center;",
+                            if ai_status.is_magic_pro_ready() {
+                                span { style: "font-size:11px; font-weight:700; color:#008765; background:#E6F8F3; padding:4px 10px; border-radius:999px;",
+                                    "Core AI Ready"
+                                }
+                            } else {
+                                span { style: "font-size:11px; font-weight:700; color:#B45309; background:#FEF3C7; padding:4px 10px; border-radius:999px;",
+                                    "Core AI Missing"
+                                }
                             }
-                        } else {
-                            span { style: "font-size:11px; font-weight:700; color:#B45309; background:#FEF3C7; padding:4px 10px; border-radius:999px;",
-                                "Not Installed"
+                            if ai_status.is_offline_ocr_ready() {
+                                span { style: "font-size:11px; font-weight:700; color:#0F766E; background:#E6F8F3; padding:4px 10px; border-radius:999px;",
+                                    "OCR Ready (ID/EN)"
+                                }
                             }
                         }
                     }
