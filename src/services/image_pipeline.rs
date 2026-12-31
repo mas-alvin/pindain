@@ -556,14 +556,14 @@ impl PureRustImageProcessor {
                     out[idx + 2] = g;
                 }
                 FilterPreset::BlackAndWhite => {
-                    // Clean-paper snap removes shadow grain while keeping faint ruled lines & fine handwriting crisp.
+                    // Clean-paper snap removes shadow grain while keeping faint ruled lines & fine handwriting deep crisp black.
                     let bw = if (y_div >= 198.0 && y_sharp >= 198.0)
-                        || (y_div >= 206.0 && y_blur >= 203.0)
+                        || (y_div >= 205.0 && y_blur >= 202.0)
                     {
                         255
                     } else {
-                        let norm = ((y_sharp - 46.0) / (206.0 - 46.0)).clamp(0.0, 1.0);
-                        (norm.powf(2.65) * 255.0).round().clamp(0.0, 255.0) as u8
+                        let norm = ((y_sharp - 48.0) / (202.0 - 48.0)).clamp(0.0, 1.0);
+                        (norm.powf(2.85) * 255.0).round().clamp(0.0, 255.0) as u8
                     };
                     out[idx] = bw;
                     out[idx + 1] = bw;
@@ -584,14 +584,14 @@ impl PureRustImageProcessor {
                 FilterPreset::MagicColor => {
                     // Pure #FFFFFF paper background + deep black ink & preserved blue/red pen accents.
                     if (y_div >= 198.0 && y_sharp >= 198.0)
-                        || (y_div >= 206.0 && y_blur >= 203.0)
+                        || (y_div >= 205.0 && y_blur >= 202.0)
                     {
                         out[idx] = 255;
                         out[idx + 1] = 255;
                         out[idx + 2] = 255;
                     } else {
-                        let norm = ((y_sharp - 42.0) / (206.0 - 42.0)).clamp(0.0, 1.0);
-                        let mapped = norm.powf(2.45);
+                        let norm = ((y_sharp - 45.0) / (202.0 - 45.0)).clamp(0.0, 1.0);
+                        let mapped = norm.powf(2.75);
                         let target_y = mapped * 255.0;
                         let sat = 1.35 * (1.0 - mapped).clamp(0.0, 1.0);
                         let rr = (target_y + (dr - y_div) * sat).round().clamp(0.0, 255.0) as u8;
@@ -1008,7 +1008,7 @@ impl PureRustImageProcessor {
             - in_var_sum * 1.5
             - no_desk_evidence_penalty
             - (frame_sides as f32) * 32.0
-            - para_err * 220.0;
+            - para_err * 95.0;
 
         Some(QuadCandidate {
             corners: ordered,
@@ -1049,8 +1049,8 @@ impl PureRustImageProcessor {
 
         for base_pos in p_lo..=p_hi {
             let mut best_for_pos = (((0.0_f32, 0.0_f32), (0.0_f32, 0.0_f32)), 0.0_f32);
-            for step_t in -8..=8 {
-                let slope = (step_t as f32 * 1.5).to_radians().tan();
+            for step_t in -12..=12 {
+                let slope = (step_t as f32 * 0.65).to_radians().tan();
                 let mut zone_hits = 0u32;
                 let mut grad_sum = 0.0_f32;
                 let mut sign_sum = 0i32;
@@ -1071,16 +1071,21 @@ impl PureRustImageProcessor {
                         if cx < 1 || cx >= (w as i32) - 1 || cy < 1 || cy >= (h as i32) - 1 {
                             continue;
                         }
-                        for off in -2..=2 {
+                        for off in -1..=1 {
                             let (sx, sy) = if is_horizontal {
                                 (cx as u32, (cy + off).clamp(0, (h as i32) - 1) as u32)
                             } else {
                                 ((cx + off).clamp(0, (w as i32) - 1) as u32, cy as u32)
                             };
-                            let g = i32::from(dir_grad.get_pixel(sx, sy).0[0]);
-                            if g.abs() > z_best_abs {
-                                z_best_abs = g.abs();
-                                z_best_signed = g;
+                            let raw_g = i32::from(dir_grad.get_pixel(sx, sy).0[0]);
+                            let w_g = if off == 0 {
+                                raw_g.abs()
+                            } else {
+                                (raw_g.abs() * 65) / 100
+                            };
+                            if w_g > z_best_abs {
+                                z_best_abs = w_g;
+                                z_best_signed = raw_g;
                             }
                             if canny_edges.get_pixel(sx, sy).0[0] > 0 {
                                 z_canny = true;
@@ -1105,7 +1110,7 @@ impl PureRustImageProcessor {
                 let score = (zone_hits as f32) * 14.0
                     + (grad_sum / (zones as f32)) * 1.1
                     + edge_consistency * 20.0
-                    - (slope.abs() * 35.0);
+                    - (slope.abs() * 10.0);
 
                 if score > best_for_pos.1 {
                     let end_cross = cross_len.saturating_sub(1) as f32;
