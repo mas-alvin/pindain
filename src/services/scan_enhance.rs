@@ -145,6 +145,30 @@ impl ScanEnhanceConfig {
         }
     }
 
+    /// Finishing profile paired cleanly after neural `AiMagicPro` (`DocShadow` + `SPAN 2x`) restoration.
+    pub fn magic_pro_finish() -> Self {
+        Self {
+            preset: ScanPreset::CamScannerCrisp,
+            bg_kernel_ratio: 0.022,
+            bg_blur_ratio: 0.012,
+            adaptive_white_percentile: 0.72,
+            white_point: 218.0,
+            black_point: 112.0,
+            midtone_gamma: 2.05,
+            midtone_bias: 0.30,
+            denoise_strength: 0.32,
+            speckle_max_area: 4,
+            speckle_dark_threshold: 222,
+            sharpen_amount: 0.25,
+            ink_darken_strength: 0.24,
+            border_clean_px: 6,
+            safety_margin_px: 16,
+            deskew_max_deg: 2.0,
+            jpeg_quality: 94,
+            debug_output_dir: None,
+        }
+    }
+
     /// Instantiates a preset config directly from `ScanPreset`.
     pub fn from_preset(preset: ScanPreset) -> Self {
         match preset {
@@ -158,6 +182,7 @@ impl ScanEnhanceConfig {
     pub fn from_filter_preset(filter: FilterPreset) -> Self {
         let mut cfg = match filter {
             FilterPreset::CamScannerCrisp => Self::cam_scanner_crisp(),
+            FilterPreset::AiMagicPro => Self::magic_pro_finish(),
             FilterPreset::Grayscale => Self::balanced_grayscale(),
             FilterPreset::AutoEnhance => {
                 let mut c = Self::magic_color();

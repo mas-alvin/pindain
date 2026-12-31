@@ -1,5 +1,6 @@
 //! Service layer abstractions: platform capabilities, persistence, image/PDF pipelines, and network APIs.
 
+pub mod ai_runtime;
 pub mod api_client;
 pub mod image_pipeline;
 pub mod pdf_export;
@@ -8,6 +9,7 @@ pub mod scan_enhance;
 pub mod storage;
 pub mod workspace_service;
 
+pub use ai_runtime::AiInferenceService;
 pub use api_client::{CamScannerProtocolClient, OcrService};
 pub use image_pipeline::{ImageProcessor, PureRustImageProcessor};
 pub use pdf_export::{LopdfExporter, PdfExporter};

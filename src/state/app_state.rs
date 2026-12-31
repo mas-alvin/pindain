@@ -4,9 +4,10 @@ use chrono::Utc;
 
 use crate::models::document::ROOT_FOLDER_ID;
 use crate::models::{
-    AppSettings, ClipType, Document, DocumentId, DocumentPage, DownloadItem, DownloadStatus,
-    ExportFormat, FilterPreset, Folder, FolderId, LocaleId, LocaleStrings, OcrParagraphResponse,
-    OcrQuotaStatus, QuadPoints, SavePathDraft, SelectionRect, SortOrder, ToastKind,
+    AiEngineStatus, AiInferenceReport, AppSettings, ClipType, Document, DocumentId, DocumentPage,
+    DownloadItem, DownloadStatus, ExportFormat, FilterPreset, Folder, FolderId, LocaleId,
+    LocaleStrings, OcrParagraphResponse, OcrQuotaStatus, QuadPoints, SavePathDraft, SelectionRect,
+    SortOrder, ToastKind,
 };
 
 /// Top-level route corresponding to the CamScanner views mapped in `SPECIFICATION.md`.
@@ -62,6 +63,8 @@ pub enum ModalState {
     PermissionGuide,
     /// Login or Premium upgrade prompt (`common.js` `showMessageBox`).
     QuotaGate { is_logged_in: bool },
+    /// Guided setup prompt when invoking `Magic Pro` before offline ONNX Core AI is installed.
+    AiSetupPrompt { pending_rotation_deg: u16 },
 }
 
 /// Transient toast notification matching `toast.css` and `resultWindow.html`.
@@ -93,6 +96,7 @@ pub struct ActiveOcrSession {
     pub selection: SelectionRect,
     pub rotation_deg: u16,
     pub filter: FilterPreset,
+    pub last_ai_report: Option<AiInferenceReport>,
 }
 
 /// Root reactive state container shared across Dioxus components.
@@ -101,6 +105,7 @@ pub struct AppState {
     pub route: AppRoute,
     pub viewport: ViewportMode,
     pub settings: AppSettings,
+    pub ai_status: AiEngineStatus,
     pub quota: OcrQuotaStatus,
     pub folders: Vec<Folder>,
     pub active_folder_id: FolderId,
@@ -125,6 +130,7 @@ impl Default for AppState {
             route: AppRoute::Workspace,
             viewport: ViewportMode::Expanded1280,
             settings: AppSettings::default(),
+            ai_status: AiEngineStatus::default(),
             quota: OcrQuotaStatus::default(),
             folders: Vec::new(),
             active_folder_id: ROOT_FOLDER_ID.to_string(),

@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::models::{ApiEndpointMap, ApiEnvironment, LocaleId};
+use crate::models::{AiPackInstallState, ApiEndpointMap, ApiEnvironment, LocaleId};
 use crate::services::{AppServices, StorageRepository};
 use crate::state::{AppState, ModalState, ViewportMode};
+use crate::ui::actions;
 use crate::ui::icons::{IconBrandLogoLarge, IconInfinityBadge};
 
 /// Settings (`Pengaturan` on Desktop, `Saya` tab on Mobile).
@@ -26,6 +27,20 @@ pub fn SettingsView(mut state: Signal<AppState>) -> Element {
     let svc_on = services.clone();
     let svc_test = services.clone();
     let svc_dir = services.clone();
+    let svc_ai_core = services.clone();
+    let svc_ai_rt = services.clone();
+    let svc_ai_imp_rt = services.clone();
+    let svc_ai_refresh = services.clone();
+    let svc_ai_def = services.clone();
+    let svc_ai_unwarp = services.clone();
+    let svc_ai_shadow = services.clone();
+    let svc_ai_deblur = services.clone();
+    let svc_ai_t0 = services.clone();
+    let svc_ai_t2 = services.clone();
+    let svc_ai_t4 = services.clone();
+    let svc_ai_t6 = services.clone();
+    let ai_status = snapshot.ai_status.clone();
+    let ai_is_busy = ai_status.runtime_downloading;
 
     rsx! {
         div {
@@ -145,6 +160,234 @@ pub fn SettingsView(mut state: Signal<AppState>) -> Element {
                         }
                     }
                     p { style: "font-size:12px; color:#646A73;", "Device ID: {snapshot.settings.device_id}" }
+                }
+
+                div { style: "padding:16px; border:1px solid #EFF1F4; border-radius:12px; background:#FFFFFF; display:flex; flex-direction:column; gap:10px;",
+                    div { style: "display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;",
+                        div { style: "display:flex; flex-direction:column; gap:2px;",
+                            label { style: "font-size:14px; font-weight:700; color:#1F2329;", "Offline AI Engine (ONNX Runtime)" }
+                            span { style: "font-size:12px; color:#646A73;",
+                                "100% local CPU inference · No server uploads · SHA-256 verified weights"
+                            }
+                        }
+                        if ai_status.is_magic_pro_ready() {
+                            span { style: "font-size:11px; font-weight:700; color:#008765; background:#E6F8F3; padding:4px 10px; border-radius:999px;",
+                                "Core Ready (Offline)"
+                            }
+                        } else {
+                            span { style: "font-size:11px; font-weight:700; color:#B45309; background:#FEF3C7; padding:4px 10px; border-radius:999px;",
+                                "Not Installed"
+                            }
+                        }
+                    }
+
+                    if let Some(ref dl_label) = ai_status.active_download_label {
+                        div { style: "padding:8px 10px; border-radius:8px; background:#E6F8F3; color:#008765; font-size:12px; font-weight:600;",
+                            "{dl_label}"
+                        }
+                    }
+                    if let Some(ref err_msg) = ai_status.last_error {
+                        div { style: "padding:8px 10px; border-radius:8px; background:#FEF2F2; color:#DC2626; font-size:12px;",
+                            "{err_msg}"
+                        }
+                    }
+
+                    div { style: "padding:10px 12px; border:1px solid #EFF1F4; border-radius:8px; background:#F9FAFB; display:flex; flex-direction:column; gap:6px;",
+                        div { style: "display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;",
+                            span { style: "font-size:12px; font-weight:600; color:#1F2329;",
+                                if ai_status.runtime_installed {
+                                    "ONNX Runtime Library: Ready ({ai_status.runtime_source})"
+                                } else {
+                                    "ONNX Runtime Library (~11 MB): Missing"
+                                }
+                            }
+                            div { style: "display:flex; flex-wrap:wrap; gap:6px;",
+                                if !ai_status.is_magic_pro_ready() {
+                                    button {
+                                        class: "btn-primary",
+                                        style: "height:28px; min-height:28px; padding:0 12px; font-size:12px;",
+                                        disabled: ai_is_busy,
+                                        onclick: move |_| actions::install_ai_core_pack(svc_ai_core.clone(), state, None),
+                                        "Install Core AI (~13 MB)"
+                                    }
+                                }
+                                if !ai_status.runtime_installed {
+                                    button {
+                                        class: "btn-neutral",
+                                        style: "height:28px; min-height:28px; padding:0 10px; font-size:12px;",
+                                        disabled: ai_is_busy,
+                                        onclick: move |_| actions::install_ai_runtime_only(svc_ai_rt.clone(), state),
+                                        "Install Runtime Only"
+                                    }
+                                }
+                                if !cfg!(any(target_os = "android", target_os = "ios")) {
+                                    button {
+                                        class: "btn-neutral",
+                                        style: "height:28px; min-height:28px; padding:0 10px; font-size:12px;",
+                                        disabled: ai_is_busy,
+                                        onclick: move |_| actions::import_local_ai_asset(svc_ai_imp_rt.clone(), state, None),
+                                        "Import Runtime"
+                                    }
+                                }
+                                button {
+                                    class: "btn-neutral",
+                                    style: "height:28px; min-height:28px; padding:0 10px; font-size:12px;",
+                                    onclick: move |_| actions::refresh_ai_status(svc_ai_refresh.clone(), state),
+                                    "Refresh"
+                                }
+                            }
+                        }
+                        if let Some(ref rt_path) = ai_status.runtime_path {
+                            span { style: "font-size:11px; color:#646A73; word-break:break-all;", "{rt_path}" }
+                        }
+                    }
+
+                    for model_status in ai_status.models.iter() {
+                        {
+                            let model_id = model_status.id;
+                            let spec = model_id.spec();
+                            let size_mb = (spec.size_bytes as f64) / (1024.0 * 1024.0);
+                            let installed = matches!(model_status.state, AiPackInstallState::InstalledVerified);
+                            let corrupt = matches!(model_status.state, AiPackInstallState::VerificationFailed);
+                            let svc_dl = services.clone();
+                            let svc_rm = services.clone();
+                            let svc_imp = services.clone();
+                            rsx! {
+                                div {
+                                    key: "{model_id.id_str()}",
+                                    style: "padding:10px 12px; border:1px solid #EFF1F4; border-radius:8px; display:flex; flex-direction:column; gap:6px;",
+                                    div { style: "display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;",
+                                        div { style: "display:flex; flex-wrap:wrap; align-items:center; gap:6px;",
+                                            span { style: "font-size:13px; font-weight:600; color:#1F2329;", "{spec.title}" }
+                                            span { style: "font-size:11px; color:#646A73; background:#F3F4F6; padding:2px 6px; border-radius:4px;", "{size_mb:.1} MB · {spec.license}" }
+                                            if installed {
+                                                span { style: "font-size:11px; font-weight:600; color:#008765;", "Verified" }
+                                            } else if corrupt {
+                                                span { style: "font-size:11px; font-weight:600; color:#DC2626;", "Hash Mismatch" }
+                                            }
+                                        }
+                                        div { style: "display:flex; flex-wrap:wrap; gap:6px;",
+                                            if !installed {
+                                                button {
+                                                    class: "btn-primary",
+                                                    style: "height:28px; min-height:28px; padding:0 10px; font-size:12px;",
+                                                    disabled: ai_is_busy,
+                                                    onclick: move |_| actions::install_ai_model_pack(svc_dl.clone(), state, model_id),
+                                                    if corrupt { "Re-download" } else { "Download" }
+                                                }
+                                            } else {
+                                                button {
+                                                    class: "btn-neutral",
+                                                    style: "height:28px; min-height:28px; padding:0 10px; font-size:12px;",
+                                                    disabled: ai_is_busy,
+                                                    onclick: move |_| actions::remove_ai_model_pack(svc_rm.clone(), state, model_id),
+                                                    "Remove"
+                                                }
+                                            }
+                                            if !cfg!(any(target_os = "android", target_os = "ios")) {
+                                                button {
+                                                    class: "btn-neutral",
+                                                    style: "height:28px; min-height:28px; padding:0 10px; font-size:12px;",
+                                                    disabled: ai_is_busy,
+                                                    onclick: move |_| actions::import_local_ai_asset(svc_imp.clone(), state, Some(model_id)),
+                                                    "Import .onnx"
+                                                }
+                                            }
+                                        }
+                                    }
+                                    span { style: "font-size:12px; color:#646A73;", "{spec.subtitle}" }
+                                }
+                            }
+                        }
+                    }
+
+                    div { style: "display:flex; flex-wrap:wrap; gap:8px; padding-top:4px;",
+                        button {
+                            class: if snapshot.settings.ai_prefer_default { "btn-primary" } else { "btn-neutral" },
+                            style: "height:30px; min-height:30px; padding:0 10px; font-size:12px;",
+                            onclick: move |_| {
+                                let mut st = state.write();
+                                st.settings.ai_prefer_default = !st.settings.ai_prefer_default;
+                                let _ = svc_ai_def.storage.save_settings(&st.settings);
+                            },
+                            if snapshot.settings.ai_prefer_default { "Default AI on Import: ON" } else { "Default AI on Import: OFF" }
+                        }
+                        button {
+                            class: if snapshot.settings.ai_enable_unwarp { "btn-primary" } else { "btn-neutral" },
+                            style: "height:30px; min-height:30px; padding:0 10px; font-size:12px;",
+                            onclick: move |_| {
+                                let mut st = state.write();
+                                st.settings.ai_enable_unwarp = !st.settings.ai_enable_unwarp;
+                                let _ = svc_ai_unwarp.storage.save_settings(&st.settings);
+                            },
+                            if snapshot.settings.ai_enable_unwarp { "UVDoc Unwarp: ON" } else { "UVDoc Unwarp: OFF" }
+                        }
+                        button {
+                            class: if snapshot.settings.ai_enable_shadow_ai { "btn-primary" } else { "btn-neutral" },
+                            style: "height:30px; min-height:30px; padding:0 10px; font-size:12px;",
+                            onclick: move |_| {
+                                let mut st = state.write();
+                                st.settings.ai_enable_shadow_ai = !st.settings.ai_enable_shadow_ai;
+                                let _ = svc_ai_shadow.storage.save_settings(&st.settings);
+                            },
+                            if snapshot.settings.ai_enable_shadow_ai { "DocShadow AI: ON" } else { "DocShadow AI: OFF" }
+                        }
+                        button {
+                            class: if snapshot.settings.ai_enable_deblur { "btn-primary" } else { "btn-neutral" },
+                            style: "height:30px; min-height:30px; padding:0 10px; font-size:12px;",
+                            onclick: move |_| {
+                                let mut st = state.write();
+                                st.settings.ai_enable_deblur = !st.settings.ai_enable_deblur;
+                                let _ = svc_ai_deblur.storage.save_settings(&st.settings);
+                            },
+                            if snapshot.settings.ai_enable_deblur { "NAFNet Deblur: ON" } else { "NAFNet Deblur: OFF" }
+                        }
+                    }
+
+                    div { style: "display:flex; flex-wrap:wrap; align-items:center; gap:8px;",
+                        span { style: "font-size:12px; font-weight:600; color:#1F2329;", "CPU Inference Threads:" }
+                        button {
+                            class: if snapshot.settings.ai_threads == 0 { "btn-primary" } else { "btn-neutral" },
+                            style: "height:28px; min-height:28px; padding:0 10px; font-size:12px;",
+                            onclick: move |_| {
+                                let mut st = state.write();
+                                st.settings.ai_threads = 0;
+                                let _ = svc_ai_t0.storage.save_settings(&st.settings);
+                            },
+                            "Auto"
+                        }
+                        button {
+                            class: if snapshot.settings.ai_threads == 2 { "btn-primary" } else { "btn-neutral" },
+                            style: "height:28px; min-height:28px; padding:0 10px; font-size:12px;",
+                            onclick: move |_| {
+                                let mut st = state.write();
+                                st.settings.ai_threads = 2;
+                                let _ = svc_ai_t2.storage.save_settings(&st.settings);
+                            },
+                            "2"
+                        }
+                        button {
+                            class: if snapshot.settings.ai_threads == 4 { "btn-primary" } else { "btn-neutral" },
+                            style: "height:28px; min-height:28px; padding:0 10px; font-size:12px;",
+                            onclick: move |_| {
+                                let mut st = state.write();
+                                st.settings.ai_threads = 4;
+                                let _ = svc_ai_t4.storage.save_settings(&st.settings);
+                            },
+                            "4"
+                        }
+                        button {
+                            class: if snapshot.settings.ai_threads == 6 { "btn-primary" } else { "btn-neutral" },
+                            style: "height:28px; min-height:28px; padding:0 10px; font-size:12px;",
+                            onclick: move |_| {
+                                let mut st = state.write();
+                                st.settings.ai_threads = 6;
+                                let _ = svc_ai_t6.storage.save_settings(&st.settings);
+                            },
+                            "6"
+                        }
+                    }
+                    span { style: "font-size:11px; color:#646A73;", "Models Folder: {ai_status.models_dir}" }
                 }
 
                 div { style: "padding:16px; border:1px solid #EFF1F4; border-radius:12px; background:#FFFFFF; display:flex; flex-direction:column; gap:8px;",

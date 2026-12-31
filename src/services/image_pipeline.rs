@@ -1282,6 +1282,18 @@ impl PureRustImageProcessor {
         img.resize_exact(new_w, new_h, FilterType::CatmullRom)
     }
 
+    /// Runs warp + rotation returning an `RgbImage` ready for neural or classical enhancement.
+    pub fn prepare_warped_rotated_rgb(
+        &self,
+        img: &DynamicImage,
+        rotation_deg: u16,
+        quad: &QuadPoints,
+    ) -> AppResult<image::RgbImage> {
+        let warped = self.warp_dynamic_image(img, quad)?;
+        let rotated = Self::apply_rotation(warped, rotation_deg);
+        Ok(rotated.to_rgb8())
+    }
+
     /// Runs warp + rotation + clarity upscale + custom `ScanEnhanceConfig` completely in-memory.
     pub fn enhance_dynamic_image_with_config(
         &self,
@@ -1468,6 +1480,7 @@ mod tests {
             FilterPreset::MagicColor,
             FilterPreset::Grayscale,
             FilterPreset::BlackAndWhite,
+            FilterPreset::AiMagicPro,
         ] {
             let out = proc.enhance_page(&cropped, 90, filter)?;
             let rot_img = image::load_from_memory(&out)?;

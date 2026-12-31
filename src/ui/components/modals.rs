@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::models::{DownloadItem, DownloadStatus, ExportFormat};
+use crate::models::{DownloadItem, DownloadStatus, ExportFormat, FilterPreset};
 use crate::services::{AppServices, StorageRepository};
 use crate::state::{AppState, ModalState};
 use crate::ui::actions;
@@ -325,6 +325,58 @@ pub fn ModalOverlay(mut state: Signal<AppState>) -> Element {
                                     state.write().close_modal();
                                 },
                                 "{cta}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ModalState::AiSetupPrompt {
+            pending_rotation_deg,
+        } => {
+            let rot = *pending_rotation_deg;
+            let svc_install = services.clone();
+            let svc_fb = services.clone();
+            rsx! {
+                div { class: "modal-backdrop",
+                    div { class: "modal-save-path", style: "width:min(540px, 92vw); gap:12px;",
+                        p { style: "font-size:16px; font-weight:700; color:#1F2329;", "Magic Pro · Offline ONNX AI" }
+                        p { style: "font-size:13px; color:#5A5A5A; line-height:1.5;",
+                            "Magic Pro uses local ONNX Runtime + SPAN 2x (~13 MB total one-time download, 100% offline afterward) to restore small handwriting strokes and sharpen blurry text. Install now or use classical Crisp Fallback."
+                        }
+                        div { class: "save-btn-wrap", style: "flex-wrap:wrap;",
+                            button {
+                                class: "save-cancel-btn",
+                                style: "display:flex; justify-content:center; align-items:center;",
+                                onclick: move |_| state.write().close_modal(),
+                                "{strings.dialog_cancel}"
+                            }
+                            button {
+                                class: "btn-neutral",
+                                style: "display:flex; justify-content:center; align-items:center;",
+                                onclick: move |_| {
+                                    state.write().close_modal();
+                                    actions::apply_studio_transform(
+                                        svc_fb.clone(),
+                                        state,
+                                        rot,
+                                        FilterPreset::AiMagicPro,
+                                    );
+                                },
+                                "Use Crisp Fallback"
+                            }
+                            button {
+                                class: "btn-primary",
+                                style: "display:flex; justify-content:center; align-items:center;",
+                                onclick: move |_| {
+                                    state.write().close_modal();
+                                    actions::install_ai_core_pack(
+                                        svc_install.clone(),
+                                        state,
+                                        Some(rot),
+                                    );
+                                },
+                                "Install Core AI (~13 MB)"
                             }
                         }
                     }

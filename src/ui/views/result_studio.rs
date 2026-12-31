@@ -81,6 +81,7 @@ pub fn ResultStudioView(mut state: Signal<AppState>) -> Element {
     let svc_crisp = services.clone();
     let svc_enh = services.clone();
     let svc_magic = services.clone();
+    let svc_magic_pro = services.clone();
     let svc_bw = services.clone();
     let svc_auto_crop = services.clone();
     let svc_apply_crop = services.clone();
@@ -263,9 +264,24 @@ pub fn ResultStudioView(mut state: Signal<AppState>) -> Element {
                             "Magic"
                         }
                         button {
+                            class: if current_filter == FilterPreset::AiMagicPro { "btn-primary" } else { "btn-neutral" },
+                            onclick: move |_| actions::click_magic_pro_filter(svc_magic_pro.clone(), state, current_rot),
+                            "Magic Pro"
+                        }
+                        button {
                             class: if current_filter == FilterPreset::BlackAndWhite { "btn-primary" } else { "btn-neutral" },
                             onclick: move |_| actions::apply_studio_transform(svc_bw.clone(), state, current_rot, FilterPreset::BlackAndWhite),
                             "B&W"
+                        }
+                    }
+                    if let Some(ref ai_rep) = session.last_ai_report {
+                        div {
+                            style: "font-size:11px; color:#5A5A5A; text-align:center; padding:2px 8px; flex-shrink:0;",
+                            if ai_rep.ai_applied {
+                                "Offline ONNX active ({ai_rep.elapsed_ms} ms)"
+                            } else {
+                                "Crisp Fallback ({ai_rep.elapsed_ms} ms) — Install Core AI in Settings for neural sharpen"
+                            }
                         }
                     }
                 }

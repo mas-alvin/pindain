@@ -23,6 +23,8 @@ pub enum FilterPreset {
     MagicColor,
     Grayscale,
     BlackAndWhite,
+    /// Offline local ONNX AI enhancement (`SPAN 2x` + optional `UVDoc`/`DocShadow` + crisp ink polish).
+    AiMagicPro,
 }
 
 impl FilterPreset {
@@ -35,6 +37,7 @@ impl FilterPreset {
             Self::MagicColor => "magic_color",
             Self::Grayscale => "grayscale",
             Self::BlackAndWhite => "black_and_white",
+            Self::AiMagicPro => "ai_magic_pro",
         }
     }
 
@@ -46,6 +49,7 @@ impl FilterPreset {
             "magic_color" => Self::MagicColor,
             "grayscale" => Self::Grayscale,
             "black_and_white" => Self::BlackAndWhite,
+            "ai_magic_pro" => Self::AiMagicPro,
             _ => Self::Original,
         }
     }

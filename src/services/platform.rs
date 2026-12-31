@@ -89,6 +89,20 @@ pub trait PlatformHost: Send + Sync {
     /// Opens an OS folder picker for save/export directory selection.
     fn pick_export_directory(&self) -> HostFuture<'_, Option<PathBuf>>;
 
+    /// Opens an OS file picker for arbitrary local files (e.g., `.onnx` models or `.so`/`.dll` runtime).
+    fn pick_file_with_extension(
+        &self,
+        filter_label: &'static str,
+        extensions: &'static [&'static str],
+    ) -> HostFuture<'_, Option<PathBuf>> {
+        let _ = (filter_label, extensions);
+        Box::pin(async {
+            Err(AppError::PlatformUnavailable(
+                "Local AI asset picker is only supported on Desktop targets".into(),
+            ))
+        })
+    }
+
     /// Captures an image from screen (Desktop) or camera/gallery bridge (Mobile).
     fn capture_source_image(&self) -> HostFuture<'_, Option<Vec<u8>>>;
 
@@ -187,6 +201,30 @@ impl PlatformHost for DesktopHost {
             {
                 Err(AppError::PlatformUnavailable(
                     "Desktop folder dialog feature is disabled".into(),
+                ))
+            }
+        })
+    }
+
+    fn pick_file_with_extension(
+        &self,
+        filter_label: &'static str,
+        extensions: &'static [&'static str],
+    ) -> HostFuture<'_, Option<PathBuf>> {
+        Box::pin(async move {
+            #[cfg(any(feature = "native-desktop", feature = "webview-desktop"))]
+            {
+                let picked = rfd::AsyncFileDialog::new()
+                    .add_filter(filter_label, extensions)
+                    .pick_file()
+                    .await;
+                Ok(picked.map(|f| f.path().to_path_buf()))
+            }
+            #[cfg(not(any(feature = "native-desktop", feature = "webview-desktop")))]
+            {
+                let _ = (filter_label, extensions);
+                Err(AppError::PlatformUnavailable(
+                    "Desktop file dialog feature is disabled".into(),
                 ))
             }
         })

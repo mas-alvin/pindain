@@ -89,6 +89,25 @@ pub struct AppSettings {
     pub api_env: ApiEnvironment,
     pub endpoints: ApiEndpointMap,
     pub offline_mode: bool,
+    /// When true and Core AI is installed, newly imported scans default to `AiMagicPro`.
+    #[serde(default)]
+    pub ai_prefer_default: bool,
+    /// Apply optional `UVDoc` curved-page unwarping when installed.
+    #[serde(default = "default_true")]
+    pub ai_enable_unwarp: bool,
+    /// Apply optional `DocShadow` shadow removal when installed.
+    #[serde(default = "default_true")]
+    pub ai_enable_shadow_ai: bool,
+    /// Apply optional `NAFNet` deblurring when installed.
+    #[serde(default)]
+    pub ai_enable_deblur: bool,
+    /// Intra-op CPU thread budget for ONNX inference (`0` = automatic `min(cores, 4)`).
+    #[serde(default)]
+    pub ai_threads: u8,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -105,6 +124,11 @@ impl Default for AppSettings {
             api_env: ApiEnvironment::OfflineLocal,
             endpoints: ApiEndpointMap::local_default(),
             offline_mode: true,
+            ai_prefer_default: false,
+            ai_enable_unwarp: true,
+            ai_enable_shadow_ai: true,
+            ai_enable_deblur: false,
+            ai_threads: 0,
         }
     }
 }

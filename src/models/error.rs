@@ -25,6 +25,10 @@ pub enum AppError {
     #[error("PDF export error: {0}")]
     Pdf(String),
 
+    /// Local ONNX AI runtime, download, or inference error.
+    #[error("AI runtime error: {0}")]
+    Ai(String),
+
     /// HTTP client or network transport error.
     #[error("Network error: {0}")]
     Network(#[from] reqwest::Error),

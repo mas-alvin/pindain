@@ -11,8 +11,8 @@ use dioxus::prelude::*;
 use image::GenericImageView;
 
 use crate::models::{
-    AppError, ClipType, Document, DocumentPage, DownloadStatus, ExportFormat, FilterPreset,
-    QuadPoints, SelectionRect, ToastKind,
+    AiModelId, AppError, ClipType, Document, DocumentPage, DownloadStatus, ExportFormat,
+    FilterPreset, QuadPoints, SelectionRect, ToastKind,
 };
 use crate::services::image_pipeline::{ImageProcessor, PureRustImageProcessor};
 use crate::services::{AppServices, StorageRepository};
@@ -321,6 +321,7 @@ async fn finish_prepared_and_ocr(
         st.ocr_session.active_corner_idx = None;
         st.ocr_session.rotation_deg = rot;
         st.ocr_session.filter = flt;
+        st.ocr_session.last_ai_report = None;
         st.ocr_session.is_loading = true;
         st.ocr_session.editable_text.clear();
         st.navigate(AppRoute::ResultStudio);
@@ -400,6 +401,7 @@ pub fn open_document_in_studio(
                 st.ocr_session.active_corner_idx = None;
                 st.ocr_session.rotation_deg = first_page.rotation_deg;
                 st.ocr_session.filter = first_page.filter_mode;
+                st.ocr_session.last_ai_report = None;
                 st.ocr_session.editable_text = first_page.ocr_text;
                 st.ocr_session.is_loading = false;
             }
@@ -436,9 +438,10 @@ pub fn apply_studio_quad_crop(
     crop_quad: QuadPoints,
     filter: FilterPreset,
 ) {
-    let (mut page, sort_order) = {
+    let (mut page, sort_order, settings) = {
         let mut st = state.write();
         let sort = st.settings.sort_order;
+        let settings = st.settings.clone();
         match st.active_pages.first().cloned() {
             Some(p) => {
                 st.ocr_session.is_loading = true;
@@ -447,7 +450,7 @@ pub fn apply_studio_quad_crop(
                 st.ocr_session.filter = filter;
                 st.ocr_session.crop_editing = false;
                 st.ocr_session.active_corner_idx = None;
-                (p, sort)
+                (p, sort, settings)
             }
             None => {
                 st.ocr_session.rotation_deg = rotation_deg % 360;
@@ -463,25 +466,27 @@ pub fn apply_studio_quad_crop(
     spawn_forever(async move {
         let svc_bg = services.clone();
         let res = tokio::task::spawn_blocking(move || -> crate::models::AppResult<_> {
-            let png_bytes = svc_bg.apply_page_transform_with_quad(
+            let (png_bytes, ai_report) = svc_bg.apply_page_transform_with_settings(
                 &mut page,
                 rotation_deg,
                 crop_quad,
                 filter,
+                &settings,
             )?;
             let url = svc_bg.processor.to_preview_data_url(&png_bytes, 1400);
             let docs = svc_bg.reload_documents(sort_order)?;
-            Ok((page, url, docs))
+            Ok((page, url, docs, ai_report))
         })
         .await;
 
         match res {
-            Ok(Ok((updated_page, url, docs))) => {
+            Ok(Ok((updated_page, url, docs, ai_report))) => {
                 let mut st = state.write();
                 st.ocr_session.is_loading = false;
                 st.ocr_session.rotation_deg = updated_page.rotation_deg;
                 st.ocr_session.crop_quad = updated_page.crop_quad;
                 st.ocr_session.filter = updated_page.filter_mode;
+                st.ocr_session.last_ai_report = ai_report;
                 st.ocr_session.preview_data_url = Some(url);
                 st.ocr_session.image_base64 = None;
                 st.documents = docs;
@@ -598,4 +603,198 @@ pub fn run_pdf_export_job(
         file_name,
         ExportFormat::PdfMatchPhoto,
     );
+}
+
+/// Refreshes local ONNX Runtime & model verification status in `AppState`.
+pub fn refresh_ai_status(services: Arc<AppServices>, mut state: Signal<AppState>) {
+    let status = services.ai_runtime.engine_status();
+    state.write().ai_status = status;
+}
+
+/// Handles `Magic Pro` button in ResultStudio: runs offline ONNX immediately if ready, or opens guided setup prompt.
+pub fn click_magic_pro_filter(
+    services: Arc<AppServices>,
+    mut state: Signal<AppState>,
+    rotation_deg: u16,
+) {
+    let status = services.ai_runtime.engine_status();
+    state.write().ai_status = status.clone();
+    if status.is_magic_pro_ready() {
+        apply_studio_transform(services, state, rotation_deg, FilterPreset::AiMagicPro);
+    } else {
+        let mut st = state.write();
+        st.dialog_locked = true;
+        st.modal = ModalState::AiSetupPrompt {
+            pending_rotation_deg: rotation_deg,
+        };
+    }
+}
+
+/// Downloads ONNX Runtime (if missing) + Core `SPAN 2x` model, verifies SHA-256, and updates UI state live.
+pub fn install_ai_core_pack(
+    services: Arc<AppServices>,
+    mut state: Signal<AppState>,
+    auto_apply_rot: Option<u16>,
+) {
+    spawn_forever(async move {
+        let status_before = services.ai_runtime.engine_status();
+        state.write().ai_status = status_before.clone();
+
+        if !status_before.runtime_installed {
+            {
+                let mut st = state.write();
+                st.ai_status.runtime_downloading = true;
+                st.ai_status.active_download_label = Some("Downloading ONNX Runtime (0%)...".into());
+                st.ai_status.last_error = None;
+            }
+            let rt_res = services
+                .ai_runtime
+                .download_runtime(|pct| {
+                    state.write().ai_status.active_download_label =
+                        Some(format!("Downloading ONNX Runtime ({pct}%)..."));
+                })
+                .await;
+            if let Err(err) = rt_res {
+                let mut st = state.write();
+                st.ai_status = services.ai_runtime.engine_status();
+                let title = st.strings().notice.to_string();
+                drop(st);
+                show_error_toast(state, title, err.to_string());
+                return;
+            }
+        }
+
+        if !services.ai_runtime.engine_status().core_ready {
+            {
+                let mut st = state.write();
+                st.ai_status.runtime_downloading = true;
+                st.ai_status.active_download_label = Some("Downloading SPAN 2x Core (0%)...".into());
+                st.ai_status.last_error = None;
+            }
+            let model_res = services
+                .ai_runtime
+                .download_model(AiModelId::Span2xText, |pct| {
+                    state.write().ai_status.active_download_label =
+                        Some(format!("Downloading SPAN 2x Core ({pct}%)..."));
+                })
+                .await;
+            if let Err(err) = model_res {
+                let mut st = state.write();
+                st.ai_status = services.ai_runtime.engine_status();
+                let title = st.strings().notice.to_string();
+                drop(st);
+                show_error_toast(state, title, err.to_string());
+                return;
+            }
+        }
+
+        state.write().ai_status = services.ai_runtime.engine_status();
+        if let Some(rot) = auto_apply_rot
+            && state.read().ai_status.is_magic_pro_ready()
+        {
+            apply_studio_transform(services, state, rot, FilterPreset::AiMagicPro);
+        }
+    });
+}
+
+/// Downloads and verifies only the platform ONNX Runtime dynamic library (`v1.31.0`).
+pub fn install_ai_runtime_only(services: Arc<AppServices>, mut state: Signal<AppState>) {
+    spawn_forever(async move {
+        {
+            let mut st = state.write();
+            st.ai_status.runtime_downloading = true;
+            st.ai_status.active_download_label = Some("Downloading ONNX Runtime (0%)...".into());
+        }
+        let res = services
+            .ai_runtime
+            .download_runtime(|pct| {
+                state.write().ai_status.active_download_label =
+                    Some(format!("Downloading ONNX Runtime ({pct}%)..."));
+            })
+            .await;
+        let mut st = state.write();
+        st.ai_status = services.ai_runtime.engine_status();
+        if let Err(err) = res {
+            let title = st.strings().notice.to_string();
+            drop(st);
+            show_error_toast(state, title, err.to_string());
+        }
+    });
+}
+
+/// Downloads and SHA-256 verifies a registered `.onnx` model pack.
+pub fn install_ai_model_pack(
+    services: Arc<AppServices>,
+    mut state: Signal<AppState>,
+    model_id: AiModelId,
+) {
+    spawn_forever(async move {
+        let title_label = model_id.spec().title;
+        {
+            let mut st = state.write();
+            st.ai_status.runtime_downloading = true;
+            st.ai_status.active_download_label = Some(format!("Downloading {title_label} (0%)..."));
+        }
+        let res = services
+            .ai_runtime
+            .download_model(model_id, |pct| {
+                state.write().ai_status.active_download_label =
+                    Some(format!("Downloading {title_label} ({pct}%)..."));
+            })
+            .await;
+        let mut st = state.write();
+        st.ai_status = services.ai_runtime.engine_status();
+        if let Err(err) = res {
+            let title = st.strings().notice.to_string();
+            drop(st);
+            show_error_toast(state, title, err.to_string());
+        }
+    });
+}
+
+/// Deletes an installed `.onnx` model pack from `<app_data_dir>/ai_models/`.
+pub fn remove_ai_model_pack(
+    services: Arc<AppServices>,
+    mut state: Signal<AppState>,
+    model_id: AiModelId,
+) {
+    if let Err(err) = services.ai_runtime.remove_model(model_id) {
+        let title = state.read().strings().notice.to_string();
+        show_error_toast(state, title, err.to_string());
+    }
+    state.write().ai_status = services.ai_runtime.engine_status();
+}
+
+/// Opens OS file picker to import a local `.onnx` model (when `Some(id)`) or `libonnxruntime` (`None`).
+pub fn import_local_ai_asset(
+    services: Arc<AppServices>,
+    mut state: Signal<AppState>,
+    target_model: Option<AiModelId>,
+) {
+    spawn_forever(async move {
+        let (label, exts): (&'static str, &'static [&'static str]) = if target_model.is_some() {
+            ("ONNX Model (*.onnx)", &["onnx"])
+        } else {
+            ("ONNX Runtime Shared Library", &["so", "dll", "dylib"])
+        };
+        let picked = match services.host.pick_file_with_extension(label, exts).await {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(err) => {
+                let title = state.read().strings().notice.to_string();
+                show_error_toast(state, title, err.to_string());
+                return;
+            }
+        };
+
+        let res = match target_model {
+            Some(id) => services.ai_runtime.import_local_model(&picked, id),
+            None => services.ai_runtime.import_local_runtime(&picked),
+        };
+        state.write().ai_status = services.ai_runtime.engine_status();
+        if let Err(err) = res {
+            let title = state.read().strings().notice.to_string();
+            show_error_toast(state, title, err.to_string());
+        }
+    });
 }

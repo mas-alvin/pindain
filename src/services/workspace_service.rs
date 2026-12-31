@@ -8,10 +8,11 @@ use image::GenericImageView;
 
 use crate::models::document::ROOT_FOLDER_ID;
 use crate::models::{
-    AppError, AppResult, AppSettings, ClipType, Document, DocumentPage, ExportFormat, FilterPreset,
-    Folder, OcrParagraphBlock, OcrParagraphResponse, OcrTextLine, QuadPoints, SelectionRect,
-    SortOrder,
+    AiInferenceReport, AppError, AppResult, AppSettings, ClipType, Document, DocumentPage,
+    ExportFormat, FilterPreset, Folder, OcrParagraphBlock, OcrParagraphResponse, OcrTextLine,
+    QuadPoints, SelectionRect, SortOrder,
 };
+use crate::services::ai_runtime::AiInferenceService;
 use crate::services::api_client::{CamScannerProtocolClient, OcrService};
 use crate::services::image_pipeline::{ImageProcessor, PureRustImageProcessor};
 use crate::services::pdf_export::{LopdfExporter, PdfExporter};
@@ -27,6 +28,7 @@ pub struct AppServices {
     pub storage: Arc<SqliteStorage>,
     pub processor: Arc<PureRustImageProcessor>,
     pub exporter: Arc<LopdfExporter>,
+    pub ai_runtime: Arc<AiInferenceService>,
 }
 
 impl AppServices {
@@ -62,12 +64,14 @@ impl AppServices {
             storage.save_settings(&settings)?;
         }
 
+        let ai_runtime = Arc::new(AiInferenceService::new(&data_dir));
         let services = Self {
             data_dir,
             host: host.clone(),
             storage: storage.clone(),
             processor: Arc::new(PureRustImageProcessor),
             exporter: Arc::new(LopdfExporter),
+            ai_runtime,
         };
 
         let state = services.build_initial_state(settings)?;
@@ -91,6 +95,7 @@ impl AppServices {
                 ViewportMode::Expanded1280
             },
             settings,
+            ai_status: self.ai_runtime.engine_status(),
             folders,
             documents,
             selected_document_id,
@@ -176,13 +181,27 @@ impl AppServices {
                     .processor
                     .detect_quad_from_image(decoded)
                     .unwrap_or_default();
-                let preset = FilterPreset::CamScannerCrisp;
-                let cleaned_img = self.processor.enhance_dynamic_image_with_quad(
-                    decoded,
-                    0,
-                    &detected,
-                    preset,
-                )?;
+                let current_settings = self.storage.load_settings().unwrap_or_default();
+                let use_ai_default = current_settings.ai_prefer_default
+                    && self.ai_runtime.engine_status().is_magic_pro_ready();
+                let (preset, cleaned_img) = if use_ai_default {
+                    let warped_rgb = self.processor.prepare_warped_rotated_rgb(
+                        decoded,
+                        0,
+                        &detected,
+                    )?;
+                    let (ai_img, _) = self.ai_runtime.enhance_magic_pro(warped_rgb, &current_settings);
+                    (FilterPreset::AiMagicPro, ai_img)
+                } else {
+                    let preset = FilterPreset::CamScannerCrisp;
+                    let img = self.processor.enhance_dynamic_image_with_quad(
+                        decoded,
+                        0,
+                        &detected,
+                        preset,
+                    )?;
+                    (preset, img)
+                };
                 let cleaned_bytes = PureRustImageProcessor::encode_png(&cleaned_img)?;
                 (
                     detected,
@@ -304,10 +323,41 @@ impl AppServices {
         crop_quad: QuadPoints,
         filter: FilterPreset,
     ) -> AppResult<Vec<u8>> {
+        let settings = self.storage.load_settings().unwrap_or_default();
+        let (bytes, _) = self.apply_page_transform_with_settings(
+            page,
+            rotation_deg,
+            crop_quad,
+            filter,
+            &settings,
+        )?;
+        Ok(bytes)
+    }
+
+    /// Re-processes a page from `_orig.png` using explicit settings (dispatches `AiMagicPro` to local ONNX).
+    pub fn apply_page_transform_with_settings(
+        &self,
+        page: &mut DocumentPage,
+        rotation_deg: u16,
+        crop_quad: QuadPoints,
+        filter: FilterPreset,
+        settings: &AppSettings,
+    ) -> AppResult<(Vec<u8>, Option<AiInferenceReport>)> {
         let orig_bytes = std::fs::read(&page.source_path)?;
-        let transformed =
-            self.processor
-                .enhance_page_with_quad(&orig_bytes, rotation_deg, &crop_quad, filter)?;
+        let (transformed, ai_report) = if filter == FilterPreset::AiMagicPro {
+            let decoded = image::load_from_memory(&orig_bytes)?;
+            let warped_rgb =
+                self.processor
+                    .prepare_warped_rotated_rgb(&decoded, rotation_deg, &crop_quad)?;
+            let (enhanced, report) = self.ai_runtime.enhance_magic_pro(warped_rgb, settings);
+            (PureRustImageProcessor::encode_png(&enhanced)?, Some(report))
+        } else {
+            (
+                self.processor
+                    .enhance_page_with_quad(&orig_bytes, rotation_deg, &crop_quad, filter)?,
+                None,
+            )
+        };
         let proc_path = self
             .data_dir
             .join("pages")
@@ -328,7 +378,7 @@ impl AppServices {
                 .join(format!("{}.png", page.document_id));
             let _ = std::fs::write(thumb_path, thumb);
         }
-        Ok(transformed)
+        Ok((transformed, ai_report))
     }
 
     /// Executes OCR via configured remote protocol or local offline analyzer (with optional `tesseract` CLI if present).

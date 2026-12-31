@@ -449,3 +449,93 @@ async fn auto_crop_shadowed_notebook_import_and_format_matched_exports() -> AppR
 
     Ok(())
 }
+
+#[test]
+fn magic_pro_fallback_and_legacy_settings_migration_work_seamlessly() -> AppResult<()> {
+    let temp = TempDirGuard::create("magic_pro_e2e")?;
+    let data_dir = temp.path().join("data");
+    let export_dir = temp.path().join("exports");
+    std::fs::create_dir_all(&data_dir)?;
+
+    // Write legacy settings.json without AI fields to ensure backwards compatibility.
+    let legacy_json = serde_json::json!({
+        "save_path": export_dir.to_string_lossy(),
+        "locale": "IdId",
+        "device_id": "Linuxstore_test123",
+        "token": null,
+        "is_domestic": false,
+        "ocr_balance": 0,
+        "auth_status": true,
+        "sort_order": "CreateDesc",
+        "api_env": "OfflineLocal",
+        "endpoints": ApiEndpointMap::local_default(),
+        "offline_mode": true
+    });
+    std::fs::write(
+        data_dir.join("settings.json"),
+        serde_json::to_string_pretty(&legacy_json)?,
+    )?;
+
+    let host = Arc::new(MockPlatformHost::new(
+        data_dir.clone(),
+        export_dir.clone(),
+        LocaleId::IdId,
+    ));
+    let (services, state) = AppServices::bootstrap_with_host_and_dir(host, data_dir.clone())?;
+    assert!(!state.settings.ai_prefer_default);
+    assert!(state.settings.ai_enable_unwarp);
+    assert!(state.settings.ai_enable_shadow_ai);
+    assert!(!state.settings.ai_enable_deblur);
+    assert_eq!(state.settings.ai_threads, 0);
+    assert!(!state.ai_status.is_magic_pro_ready());
+
+    // Reject forged/corrupted local .onnx import safely without panicking.
+    let fake_onnx = temp.path().join("corrupt_span.onnx");
+    std::fs::write(&fake_onnx, b"corrupted onnx bytes")?;
+    assert!(services
+        .ai_runtime
+        .import_local_model(&fake_onnx, pindain_app::models::AiModelId::Span2xText)
+        .is_err());
+
+    // Create sample notebook page and transform with Magic Pro while AI runtime is uninstalled.
+    let mut sheet = RgbImage::from_pixel(540, 720, Rgb([215, 218, 222]));
+    for y in (80..640).step_by(28) {
+        for x in 40..500 {
+            sheet.put_pixel(x, y, Rgb([35, 38, 42]));
+        }
+    }
+    let photo_path = temp.path().join("catatan.png");
+    DynamicImage::ImageRgb8(sheet).save(&photo_path)?;
+    let (doc, mut page, _) = services.import_image_file(&photo_path, ROOT_FOLDER_ID)?;
+
+    let quad = page.crop_quad;
+    let (enhanced_bytes, report_opt) = services.apply_page_transform_with_settings(
+        &mut page,
+        0,
+        quad,
+        FilterPreset::AiMagicPro,
+        &state.settings,
+    )?;
+    assert_eq!(page.filter_mode, FilterPreset::AiMagicPro);
+    let report = report_opt.ok_or_else(|| AppError::Ai("Missing AI report".into()))?;
+    assert!(!report.ai_applied);
+    assert!(report.fallback_reason.is_some());
+
+    let out_rgb = image::load_from_memory(&enhanced_bytes)?.to_rgb8();
+    let white_count = out_rgb
+        .pixels()
+        .filter(|p| p[0] >= 245 && p[1] >= 245 && p[2] >= 245)
+        .count();
+    let total = usize::try_from(out_rgb.width() * out_rgb.height()).unwrap_or(1);
+    assert!(white_count * 100 / total >= 60);
+
+    let (pdf_path, pdf_len) = services.export_document(
+        &doc.id,
+        &export_dir,
+        "Catatan_MagicPro",
+        ExportFormat::PdfMatchPhoto,
+    )?;
+    assert!(pdf_path.exists() && pdf_len > 0);
+
+    Ok(())
+}

@@ -1,5 +1,6 @@
 //! Domain models, shared enums, error types, and localization tables.
 
+pub mod ai_model;
 pub mod document;
 pub mod error;
 pub mod locale;
@@ -8,6 +9,10 @@ pub mod settings;
 pub mod shared;
 pub mod transfer;
 
+pub use ai_model::{
+    AiEngineStatus, AiInferenceReport, AiModelId, AiModelSpec, AiModelStatus, AiPackInstallState,
+    OrtRuntimeAsset,
+};
 pub use document::{
     Document, DocumentId, DocumentPage, FilterPreset, Folder, FolderId, NormalizedPoint, PageId,
     QuadPoints, SelectionRect,
